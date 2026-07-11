@@ -1606,6 +1606,10 @@ body[data-input-ui="compactInput"] {
   font-weight: 800;
 }
 
+.recurring-day-grid {
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+}
+
 .recurring-week-control {
   display: grid;
   grid-template-columns: minmax(0, 1fr) auto;

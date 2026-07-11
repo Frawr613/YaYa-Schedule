@@ -2455,7 +2455,7 @@
       const cardClass = isRecurring ? "recurring-card" : "schedule-card";
       const swipeType = isRecurring ? "recurring" : "schedule";
       const primaryMeta = isRecurring
-        ? `周${escapeHtml(DAYS[item.dayIndex] || "")} · ${escapeHtml(timeRange(item))} · ${escapeHtml(formatWeeks(item.weeks))}`
+        ? `${escapeHtml(recurringDaysLabel(item))} · ${escapeHtml(timeRange(item))} · ${escapeHtml(formatWeeks(item.weeks))}`
         : `${escapeHtml(item.date)} · ${escapeHtml(timeRange(item))} · ${escapeHtml(item.place || "地点未填")}`;
       const secondaryMeta = isRecurring ? escapeHtml(item.place || "地点未填") : escapeHtml(item.syncToDdl ? "同步到 DDL" : "");
       return `
@@ -2770,6 +2770,7 @@
       title: "",
       place: "",
       dayIndex: info.dayIndex,
+      dayIndexes: [info.dayIndex],
       startTime: "08:00",
       endTime: "09:40",
       weeks: [weekForDate(state.focusDate)],
@@ -2782,7 +2783,7 @@
       ...base,
       title: draftField(draft, "title", base.title || ""),
       place: draftField(draft, "place", base.place || ""),
-      dayIndex: Number(draftField(draft, "dayIndex", String(base.dayIndex))),
+      dayIndexes: normalizeRecurringDayIndexes(draftValues(draft, "dayIndexes", recurringDayIndexes(base)), base.dayIndex),
       weeks: parseWeeks(draftField(draft, "weeks", formatWeeks(base.weeks || []))),
       startTime: draftField(draft, "startTime", base.startTime || "08:00"),
       endTime: draftField(draft, "endTime", base.endTime || "09:40"),
@@ -2790,7 +2791,7 @@
       endDate: draftField(draft, "endDate", base.endDate || ""),
       termStart: draftField(draft, "termStart", baseTermStart)
     };
-    const linkedRange = recurringDateRangeFromWeeks(data.weeks, data.dayIndex, data.termStart);
+    const linkedRange = recurringDateRangeFromWeeks(data.weeks, data.dayIndexes, data.termStart);
     if (!data.startDate && linkedRange.startDate) data.startDate = linkedRange.startDate;
     if (!data.endDate && linkedRange.endDate) data.endDate = linkedRange.endDate;
     return `
@@ -2799,10 +2800,8 @@
         <input type="hidden" name="termStart" value="${escapeAttr(data.termStart || state.termStart || DEFAULT_TERM_START)}" />
         <label><span>内容</span><input name="title" type="text" value="${escapeAttr(data.title)}" maxlength="40" required /></label>
         <label><span>地点</span><input name="place" type="text" value="${escapeAttr(data.place || "")}" maxlength="60" /></label>
-        <div class="form-grid">
-          <label><span>星期</span>${daySelect(data.dayIndex)}</label>
-          ${renderRecurringWeekPicker(data.weeks)}
-        </div>
+        ${renderRecurringDayPicker(data.dayIndexes)}
+        ${renderRecurringWeekPicker(data.weeks)}
         <div class="form-grid">
           ${renderTimeField("startTime", "开始", data.startTime)}
           ${renderTimeField("endTime", "结束", data.endTime, { fallback: "09:40" })}
@@ -2832,6 +2831,23 @@
             const week = index + 1;
             return `<button type="button" class="recurring-week-chip ${selected.has(week) ? "active" : ""}" data-action="toggle-recurring-week" data-week="${week}" aria-pressed="${selected.has(week) ? "true" : "false"}">第${week}周</button>`;
           }).join("")}
+        </div>
+      </section>
+    `;
+  }
+
+  function renderRecurringDayPicker(dayIndexes = []) {
+    const selected = new Set(normalizeRecurringDayIndexes(dayIndexes, 0));
+    return `
+      <section class="recurring-week-field recurring-day-field">
+        <span>星期（可多选）</span>
+        <div class="chip-grid recurring-day-grid" aria-label="选择常驻日程星期">
+          ${DAYS.map((day, index) => `
+            <label class="chip reminder-chip">
+              <input name="dayIndexes" type="checkbox" value="${index}" ${selected.has(index) ? "checked" : ""} />
+              <span>周${escapeHtml(day)}</span>
+            </label>
+          `).join("")}
         </div>
       </section>
     `;
@@ -3774,7 +3790,7 @@
     if (termSelectionForm?.id === "academicImportForm" && event.target.name === "academicImportKind") {
       syncAcademicImportMode(termSelectionForm);
     }
-    if (event.target.closest?.("#recurringForm") && ["weeks", "dayIndex", "startDate", "endDate"].includes(event.target.name)) {
+    if (event.target.closest?.("#recurringForm") && ["weeks", "dayIndexes", "startDate", "endDate"].includes(event.target.name)) {
       syncRecurringWeekLink(event.target, event.target.name);
     }
     if (event.target.matches?.("[data-date-input]")) {
@@ -3853,7 +3869,7 @@
       syncRecurringFromDates(form, source);
     } else {
       const oldWeeks = parseWeeks(form.querySelector("[data-recurring-week-picker]")?.dataset.lastWeeks || "");
-      syncRecurringFromWeeks(form, oldWeeks, { forceDates: source === "dayIndex" });
+      syncRecurringFromWeeks(form, oldWeeks, { forceDates: source === "dayIndexes" });
     }
     captureModalFormDraft(target);
   }
@@ -3873,8 +3889,8 @@
       || oldBounds.start !== bounds.start
       || oldBounds.end !== bounds.end;
     if (!boundaryChanged) return;
-    const dayIndex = clamp(Number(form.elements.dayIndex?.value), 0, 6);
-    const range = recurringDateRangeFromWeeks(weeks, dayIndex, recurringFormTermStart(form));
+    const dayIndexes = recurringDayIndexesFromForm(form);
+    const range = recurringDateRangeFromWeeks(weeks, dayIndexes, recurringFormTermStart(form));
     setRecurringDateValue(form.elements.startDate, range.startDate);
     setRecurringDateValue(form.elements.endDate, range.endDate);
   }
@@ -3888,17 +3904,14 @@
     if (!referenceDate) return;
     const termStart = termStartForDate(referenceDate);
     setRecurringTermStart(form, termStart);
-    if (source === "startDate" || (!startDate && source === "endDate")) {
-      setRecurringDayValue(form, dateInfo(referenceDate).dayIndex);
-    }
     const startWeek = recurringWeekForDate(startDate || endDate, termStart);
     const endWeek = recurringWeekForDate(endDate || startDate, termStart);
     const first = Math.min(startWeek, endWeek);
     const last = Math.max(startWeek, endWeek);
     const weeks = Array.from({ length: last - first + 1 }, (_, index) => first + index);
     setRecurringWeeksValue(form, weeks);
-    const dayIndex = clamp(Number(form.elements.dayIndex?.value), 0, 6);
-    const range = recurringDateRangeFromWeeks(weeks, dayIndex, termStart);
+    const dayIndexes = recurringDayIndexesFromForm(form);
+    const range = recurringDateRangeFromWeeks(weeks, dayIndexes, termStart);
     setRecurringDateValue(startInput, range.startDate);
     setRecurringDateValue(endInput, range.endDate);
   }
@@ -3907,20 +3920,25 @@
     return parseWeeks(form?.elements?.weeks?.value || "");
   }
 
+  function recurringDayIndexesFromForm(form) {
+    if (!form) return [0];
+    return normalizeRecurringDayIndexes(new FormData(form).getAll("dayIndexes"), 0);
+  }
+
   function recurringWeekBounds(weeks = []) {
     const sorted = [...new Set(weeks.map(Number).filter((week) => week > 0 && week <= MAX_WEEK))].sort((a, b) => a - b);
     if (!sorted.length) return null;
     return { start: sorted[0], end: sorted[sorted.length - 1] };
   }
 
-  function recurringDateRangeFromWeeks(weeks = [], dayIndex = 0, termStart = state.termStart || DEFAULT_TERM_START) {
+  function recurringDateRangeFromWeeks(weeks = [], dayIndexes = [0], termStart = state.termStart || DEFAULT_TERM_START) {
     const bounds = recurringWeekBounds(weeks);
     if (!bounds) return { startDate: "", endDate: "" };
-    const safeDay = clamp(Number(dayIndex), 0, 6);
+    const safeDays = normalizeRecurringDayIndexes(dayIndexes, 0);
     const safeTermStart = validDate(termStart) ? termStart : state.termStart || DEFAULT_TERM_START;
     return {
-      startDate: dateForWeekDay(safeTermStart, bounds.start, safeDay),
-      endDate: dateForWeekDay(safeTermStart, bounds.end, safeDay)
+      startDate: dateForWeekDay(safeTermStart, bounds.start, safeDays[0]),
+      endDate: dateForWeekDay(safeTermStart, bounds.end, safeDays[safeDays.length - 1])
     };
   }
 
@@ -3968,19 +3986,6 @@
     input.value = normalized;
     input.setAttribute("value", normalized);
     syncInternalDateLabel(input);
-  }
-
-  function setRecurringDayValue(form, value) {
-    const input = form?.elements?.dayIndex;
-    const next = String(clamp(Number(value), 0, 6));
-    if (!input) return;
-    input.value = next;
-    input.setAttribute("value", next);
-    const select = input.closest("[data-internal-select]");
-    const label = select?.querySelector("[data-internal-select-label]");
-    const option = Array.from(select?.querySelectorAll("[data-option-value]") || []).find((node) => node.dataset.optionValue === next);
-    label?.replaceChildren(document.createTextNode(option?.dataset.optionLabel || `周${DAYS[Number(next)]}`));
-    select?.classList.toggle("has-value", true);
   }
 
   function handleKeydown(event) {
@@ -4904,12 +4909,13 @@
 
   function saveRecurring(form) {
     const data = new FormData(form);
+    const selectedDays = data.getAll("dayIndexes");
     const editing = state.modalData.id ? state.recurringSchedules.find((item) => item.id === state.modalData.id) : null;
     const item = normalizeRecurringSchedule({
       id: editing?.id || newId("rec"),
       title: normalizeText(data.get("title")),
       place: normalizeText(data.get("place")),
-      dayIndex: Number(data.get("dayIndex")),
+      dayIndexes: selectedDays.map(Number),
       weeks: parseWeeks(data.get("weeks")),
       startTime: data.get("startTime"),
       endTime: data.get("endTime"),
@@ -4917,7 +4923,7 @@
       endDate: data.get("endDate"),
       termStart: validDate(data.get("termStart")) ? data.get("termStart") : state.termStart || DEFAULT_TERM_START
     });
-    if (!item.title || !item.weeks.length) return;
+    if (!item.title || !item.weeks.length || !selectedDays.length) return;
     if (editing) {
       state.recurringSchedules = state.recurringSchedules.map((schedule) => schedule.id === editing.id ? item : schedule);
     } else {
@@ -6458,10 +6464,12 @@
     const dates = [];
     const weeks = item.weeks?.length ? item.weeks : [weekForDate(state.focusDate)];
     for (const week of weeks) {
-      const date = dateForWeekDay(item.termStart || state.termStart || DEFAULT_TERM_START, week, item.dayIndex);
-      if (item.startDate && date < item.startDate) continue;
-      if (item.endDate && date > item.endDate) continue;
-      dates.push(recurringToDisplay(item, date, week));
+      for (const dayIndex of recurringDayIndexes(item)) {
+        const date = dateForWeekDay(item.termStart || state.termStart || DEFAULT_TERM_START, week, dayIndex);
+        if (item.startDate && date < item.startDate) continue;
+        if (item.endDate && date > item.endDate) continue;
+        dates.push(recurringToDisplay(item, date, week));
+      }
     }
     return dates;
   }
@@ -6480,7 +6488,8 @@
     const weeks = item.weeks?.length ? item.weeks : [];
     if (!weeks.length) return "";
     const lastWeek = Math.max(...weeks);
-    return dateForWeekDay(item.termStart || state.termStart || DEFAULT_TERM_START, lastWeek, item.dayIndex);
+    const days = recurringDayIndexes(item);
+    return dateForWeekDay(item.termStart || state.termStart || DEFAULT_TERM_START, lastWeek, days[days.length - 1]);
   }
 
   function isRecurringEnded(item) {
@@ -6698,7 +6707,7 @@
       return {
         title: item.title,
         noteKey: noteKeyForRecurring(item.id),
-        meta: [`周${DAYS[item.dayIndex]}`, timeRange(item), formatWeeks(item.weeks), item.place || "地点未填"]
+        meta: [recurringDaysLabel(item), timeRange(item), formatWeeks(item.weeks), item.place || "地点未填"]
       };
     }
     if (type === "custom") {
@@ -7584,11 +7593,13 @@
 
   function normalizeRecurringSchedule(item) {
     const range = manualTimeRange(item, "08:00", "09:40");
+    const dayIndexes = normalizeRecurringDayIndexes(item?.dayIndexes, item?.dayIndex);
     return {
       id: String(item?.id || newId("rec")),
       title: normalizeText(item?.title || "常驻日程"),
       place: normalizeText(item?.place),
-      dayIndex: clamp(Number(item?.dayIndex), 0, 6),
+      dayIndex: dayIndexes[0],
+      dayIndexes,
       startTime: range.startTime,
       endTime: range.endTime,
       weeks: Array.isArray(item?.weeks) ? item.weeks.filter((week) => week > 0 && week <= MAX_WEEK) : parseWeeks(item?.weeks || "1-16"),
@@ -7596,6 +7607,23 @@
       endDate: validDate(item?.endDate) ? item.endDate : "",
       termStart: validDate(item?.termStart) ? item.termStart : state.termStart || DEFAULT_TERM_START
     };
+  }
+
+  function normalizeRecurringDayIndexes(value, fallback = 0) {
+    const source = Array.isArray(value)
+      ? value
+      : (typeof value === "string" ? value.split(/[\s,，]+/) : []);
+    const days = [...new Set(source.map(Number).filter((day) => Number.isInteger(day) && day >= 0 && day <= 6))]
+      .sort((a, b) => a - b);
+    return days.length ? days : [clamp(Number(fallback), 0, 6)];
+  }
+
+  function recurringDayIndexes(item) {
+    return normalizeRecurringDayIndexes(item?.dayIndexes, item?.dayIndex);
+  }
+
+  function recurringDaysLabel(item) {
+    return recurringDayIndexes(item).map((day) => `周${DAYS[day]}`).join("、");
   }
 
   function normalizeExamSchedule(item) {
