@@ -290,9 +290,9 @@ check("预览器按浏览器文件交接能力检查平台", () => {
   expectNoMatch(preview, /owns:\s*\["教务页面"/, "预览分层不得再把远程教务页面作为 App 内数据源");
 });
 
-check("Service Worker 缓存版本已提升到 v117", () => {
-  expectMatch(serviceWorker, /CACHE_NAME\s*=\s*"yaya-schedule-v117"/, "新 Web 资源必须使用 v117 缓存");
-  expectNoMatch(serviceWorker, /yaya-schedule-v116/, "不得继续使用旧 v116 缓存");
+check("Service Worker 缓存版本已提升到 v118", () => {
+  expectMatch(serviceWorker, /CACHE_NAME\s*=\s*"yaya-schedule-v118"/, "新 Web 资源必须使用 v118 缓存");
+  expectNoMatch(serviceWorker, /yaya-schedule-v117/, "不得继续使用旧 v117 缓存");
 });
 
 check("iOS 通知与 Widget 桥在教务重构后仍保留", () => {

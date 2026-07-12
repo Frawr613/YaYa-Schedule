@@ -10,7 +10,7 @@
   const OLD_STORAGE_KEY = "yaya-schedule-clean-state-v1";
   const GUIDE_ACK_KEY = "yaya-schedule-guide-ack-v3";
   const CURRENT_SCHEMA_VERSION = 4;
-  const CACHE_RUNTIME_VERSION = "20260713-cache-v114";
+  const CACHE_RUNTIME_VERSION = "20260713-cache-v115";
   const DEFAULT_TERM_START = "2026-03-02";
   const LEGACY_SPRING_TERM_START = "2026-02-23";
   const MAX_WEEK = 28;
@@ -6086,9 +6086,6 @@
       const title = targetTitle(change.targetKey) || "特殊变更";
       if ((change.action === "cancel" || change.action === "move") && change.sourceDate === date) {
         hidden.add(change.targetKey);
-      }
-      if (change.action === "cancel" && change.sourceDate === date) {
-        specials.push(specialToDisplay(change, `${title} 已取消`, change.sourceDate));
       }
       if (change.action === "move" && change.date === date) {
         specials.push(specialToDisplay(change, title, change.date));
