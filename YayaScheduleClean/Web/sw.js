@@ -1,11 +1,11 @@
-const CACHE_NAME = "yaya-schedule-v113";
+const CACHE_NAME = "yaya-schedule-v114";
 const ASSETS = [
   "./",
   "./index.html",
   "./preview.html",
-  "./README.md",
   "./styles.css",
   "./app-layers.js",
+  "./state-persistence.js",
   "./platform-bridge.js",
   "./ui-modules.js",
   "./theme-modules.js",

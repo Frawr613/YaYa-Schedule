@@ -13,6 +13,7 @@ $repositoryRoot = Split-Path -Parent $PSScriptRoot
 $sourceRoot = Join-Path $repositoryRoot "YayaScheduleClean\Web"
 $assetPaths = @(
     "app-layers.js",
+    "state-persistence.js",
     "app.js",
     "index.html",
     "manifest.webmanifest",

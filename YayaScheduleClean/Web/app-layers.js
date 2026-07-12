@@ -2,7 +2,7 @@
   "use strict";
 
   const expectedIds = ["source", "domain", "cache", "commands", "components", "interaction", "theme", "template", "platform", "boot"];
-  const expectedModuleIds = ["app-layers", "platform-bridge", "ui-modules", "theme-modules", "app"];
+  const expectedModuleIds = ["app-layers", "state-persistence", "platform-bridge", "ui-modules", "theme-modules", "app"];
   const originalEffectAnchors = {
     source: ["教务导入", "文件导入", "确认学期", "教务页内确认学期", "结构化 DOM 采集", "iOS 教务资源载荷读取", "iOS 教务资源超时保护", "网页导出优先", "分页源数据兜底", "网页导出回传", "网页型 XLS", "伪 XLS HTML 解析", "MHTML 编码兜底", "文件导入松散解析"],
     domain: ["课程分组", "考试学期分类", "考试学科名", "常驻日程", "日程进行中/已结束", "DDL 进行中/已完成", "已完成 DDL 内容/时间检索", "特殊变更进行中/已结束", "移动/取消变更", "取消已设置变更", "普通备注"],
@@ -40,7 +40,7 @@
     {
       id: "cache",
       name: "本地状态/缓存层",
-      files: ["app.js", "sw.js"],
+      files: ["state-persistence.js", "app.js", "sw.js"],
       owns: ["localStorage 状态", "持久化写入去重", "缓存结构版本", "缓存签名复用", "日期索引", "按日期特殊变更索引", "DDL 索引", "DDL 目标计数缓存", "完成项索引缓存", "备注计数缓存", "考试学期分桶缓存", "日程/特殊变更状态分桶", "DDL 页签状态", "已完成 DDL 检索状态", "已完成 DDL 筛选无变化跳过", "已完成 DDL 筛选结果缓存", "HTML 局部缓存", "浮窗惰性 HTML 缓存", "空浮窗快速跳过", "自动定位签名缓存", "概览分组局部签名缓存", "概览分组签名复用", "当天条目缓存", "日程卡备注渲染隔离", "备注原生桥接跳过", "视图状态无变化跳过", "日期聚焦无变化跳过", "权限提示无变化跳过", "提醒载荷缓存", "提醒载荷一次归一", "提醒载荷计数复用", "通知队列去重", "iOS Widget 主题载荷缓存", "教务导入回传合并", "教务导入回传生命周期清理", "滚动标记节流", "强制渲染滚动后合并", "同帧渲染请求合并", "架构运行时签名去重", "模板装配签名缓存", "主题变量签名缓存", "缓存重建签名跳过", "前台恢复合并", "权限状态 UI 去重", "通知相同载荷跳过桥接", "滚动延迟渲染闸门", "主题/模板应用签名缓存", "原生桥接去重缓存", "Service Worker 优先缓存"],
       provides: ["当天日程读取", "持久化去重写入", "缓存结构版本校验", "缓存重建签名复用", "按日期特殊变更读取", "考试学期分组快照", "日程/特殊变更进行中计数", "DDL 快照", "DDL 进行中/已完成快照", "DDL 目标计数缓存", "完成项快速判定", "备注计数缓存", "已完成 DDL 检索快照", "已完成 DDL 筛选无变化跳过", "已完成 DDL 筛选结果缓存", "权限提示无变化跳过", "提醒载荷缓存", "提醒载荷归一快照", "提醒载荷计数快照", "通知队列去重", "iOS Widget 主题载荷快照", "教务导入回传合并队列", "局部渲染快照", "浮窗惰性 HTML 快照", "空浮窗无操作快照", "自动定位去重签名", "概览分组去重签名", "概览分组复用缓存签名", "备注变更轻量渲染", "备注原生桥接跳过", "视图状态无变化跳过", "日期聚焦无变化跳过", "滚动标记低频刷新", "滚动后合并强制渲染", "渲染 RAF 合并", "架构运行时去重签名", "模板装配去重签名", "主题变量去重签名", "缓存重建去重签名", "前台恢复合并触发", "权限状态 UI 去重签名", "通知桥接去重签名", "滚动后仅补积压渲染", "主题/模板去重签名", "原生桥接去重签名", "离线资源"],
       effects: originalEffectAnchors.cache,
@@ -110,7 +110,7 @@
     {
       id: "boot",
       name: "启动/持久化层",
-      files: ["index.html", "app.js", "app-layers.js", "platform-bridge.js", "ui-modules.js", "theme-modules.js"],
+      files: ["index.html", "app.js", "app-layers.js", "state-persistence.js", "platform-bridge.js", "ui-modules.js", "theme-modules.js"],
       owns: ["脚本加载顺序", "恢复状态", "启动当天聚焦", "跨天自检", "架构运行时签名去重", "注册事件", "离开页面落盘", "预览闭合检查"],
       provides: ["完整应用运行时", "当天默认焦点", "架构运行时去重签名", "预览器自检状态"],
       effects: originalEffectAnchors.boot,

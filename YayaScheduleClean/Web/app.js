@@ -199,9 +199,6 @@
   let state = defaultState();
   let appCache = emptyCache();
   let pendingImport = null;
-  let persistTimer = 0;
-  let lastPersistedPayload = "";
-  let lastPersistQueuedPayload = "";
   let floatingLayer = FLOATING_LAYER_BASE;
   let renderAllFrame = 0;
   let renderAllCoalesced = 0;
@@ -283,6 +280,18 @@
   let floatingLayerGuardTimer = 0;
   let lockedScrollRestoreFrame = 0;
   let lastKnownToday = todayString();
+  const STATE_PERSISTENCE = window.YayaStatePersistence?.create({
+    storage: localStorage,
+    key: STORAGE_KEY,
+    serializeState,
+    schedule: (callback, delay) => window.setTimeout(callback, delay),
+    cancelSchedule: (timer) => window.clearTimeout(timer),
+    delay: 120
+  });
+
+  if (!STATE_PERSISTENCE) {
+    throw new Error("YayaStatePersistence must load before app.js");
+  }
 
   function registerArchitectureRuntime(stage = "runtime") {
     if (!window.YayaLayers?.registerRuntime) return;
@@ -527,7 +536,7 @@
     window.YayaInputUiPatchVersion = INPUT_UI_PATCH_VERSION;
     window.YayaLayers?.registerModule?.("app", {
       layer: "boot",
-      dependsOn: ["app-layers", "platform-bridge", "ui-modules", "theme-modules"],
+      dependsOn: ["app-layers", "state-persistence", "platform-bridge", "ui-modules", "theme-modules"],
       provides: ["runtime", "render", "commands", "cache", "templateApply", "themeApply"],
       handoffTo: ["boot"]
     });
@@ -735,36 +744,11 @@
   }
 
   function persist(options = {}) {
-    const payload = JSON.stringify(serializableState());
-    if (!options.immediate && persistTimer && payload === lastPersistQueuedPayload) return;
-    if (persistTimer) window.clearTimeout(persistTimer);
-    if (!options.immediate && payload === lastPersistedPayload) {
-      persistTimer = 0;
-      lastPersistQueuedPayload = "";
-      return;
-    }
-    if (options.immediate) {
-      writePersistPayload(payload);
-      return;
-    }
-    lastPersistQueuedPayload = payload;
-    persistTimer = window.setTimeout(() => {
-      persistTimer = 0;
-      writePersistPayload(lastPersistQueuedPayload || payload);
-    }, 120);
+    STATE_PERSISTENCE.persist(options);
   }
 
   function flushPersist() {
-    if (!persistTimer) return;
-    window.clearTimeout(persistTimer);
-    persistTimer = 0;
-    writePersistPayload(lastPersistQueuedPayload || JSON.stringify(serializableState()));
-  }
-
-  function writePersistPayload(payload) {
-    localStorage.setItem(STORAGE_KEY, payload);
-    lastPersistedPayload = payload;
-    lastPersistQueuedPayload = "";
+    STATE_PERSISTENCE.flush();
   }
 
   function serializableState() {

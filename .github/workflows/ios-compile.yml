@@ -33,6 +33,7 @@ jobs:
       - name: Validate iOS runtime contracts and bundled web scripts
         run: |
           node scripts/validate-ios-runtime.mjs
+          node scripts/test-state-persistence.mjs
           grep -Eq "cache-v[0-9]+" YayaScheduleClean/Web/app.js
           grep -Eq "yaya-schedule-v[0-9]+" YayaScheduleClean/Web/sw.js
 
