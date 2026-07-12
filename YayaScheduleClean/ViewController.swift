@@ -90,6 +90,8 @@ private struct AcademicFrameSnapshot {
     let title: String
     let text: String
     let html: String
+    let kinds: Set<String>
+    let requestId: String
     let courseScore: Int
     let examScore: Int
     let capturedAt: TimeInterval
@@ -115,6 +117,7 @@ private final class ReminderNotificationIdCollector: @unchecked Sendable {
 final class ViewController: UIViewController, WKNavigationDelegate, WKUIDelegate, WKScriptMessageHandler, UNUserNotificationCenterDelegate, UIScrollViewDelegate, WKDownloadDelegate, UIDocumentPickerDelegate {
     private static let academicBridgeMessageTypes: Set<String> = [
         "academicFrameSnapshot",
+        "beginAcademicFrameRequest",
         "requestAcademicFrameImport",
         "captureAcademicPage",
         "confirmAcademicTerm",
@@ -136,7 +139,8 @@ final class ViewController: UIViewController, WKNavigationDelegate, WKUIDelegate
     private let accountPasswordKey = "portalPassword"
     private let portalCredentialStore = PortalCredentialStore()
     private let portalURL = URL(string: "https://one.bnu.edu.cn/")!
-    private let portalOpenCooldown: TimeInterval = 6
+    private let academicFrameSnapshotMaxAge: TimeInterval = 120
+    private let academicFrameSnapshotBatchWindow: TimeInterval = 12
     private let externalOpenCooldown: TimeInterval = 1.2
     private let nativeFileImportMaxBytes = 12 * 1024 * 1024
     private static let portalDateFormatter: DateFormatter = {
@@ -175,9 +179,21 @@ final class ViewController: UIViewController, WKNavigationDelegate, WKUIDelegate
     }
 
     private var webView: WKWebView!
+    private var academicNavigationBar: UIVisualEffectView!
+    private var academicBackButton: UIButton!
+    private var academicForwardButton: UIButton!
+    private var academicRefreshButton: UIButton!
+    private var academicHomeButton: UIButton!
+    private var localWebTopConstraint: NSLayoutConstraint!
+    private var academicWebTopConstraint: NSLayoutConstraint!
     private var pendingImportJsonQueue: [String] = []
     private var pendingFileImportJsonQueue: [String] = []
-    private var lastPortalOpenAt: TimeInterval = 0
+    private var pendingImportDeliveryBatch: [String] = []
+    private var pendingFileImportDeliveryJson: String?
+    private var pendingImportDeliveryId = ""
+    private var pendingFileImportDeliveryId = ""
+    private var failedImportDeliveryId = ""
+    private var failedFileImportDeliveryId = ""
     private var lastExternalOpenURL = ""
     private var lastExternalOpenAt: TimeInterval = 0
     private var reminderScheduleGeneration = 0
@@ -199,6 +215,7 @@ final class ViewController: UIViewController, WKNavigationDelegate, WKUIDelegate
     private weak var portalTermOverlay: UIView?
     private var academicDownloadDestinations: [ObjectIdentifier: URL] = [:]
     private var academicFrameSnapshots: [AcademicFrameSnapshot] = []
+    private var latestAcademicFrameRequestId = ""
     private var academicWorkerWebView: WKWebView?
     private var pendingAcademicAutoImportKind = ""
     private var pendingAcademicTermLabel = ""
@@ -222,8 +239,90 @@ final class ViewController: UIViewController, WKNavigationDelegate, WKUIDelegate
         webView.isOpaque = false
         webView.backgroundColor = UIColor(red: 0.96, green: 0.97, blue: 1.0, alpha: 1.0)
         webView.scrollView.contentInsetAdjustmentBehavior = .never
+
+        let rootView = UIView(frame: .zero)
+        rootView.backgroundColor = UIColor(red: 0.96, green: 0.97, blue: 1.0, alpha: 1.0)
+        academicNavigationBar = makeAcademicNavigationBar()
+        webView.translatesAutoresizingMaskIntoConstraints = false
+        academicNavigationBar.translatesAutoresizingMaskIntoConstraints = false
+        rootView.addSubview(webView)
+        rootView.addSubview(academicNavigationBar)
+
+        localWebTopConstraint = webView.topAnchor.constraint(equalTo: rootView.topAnchor)
+        academicWebTopConstraint = webView.topAnchor.constraint(equalTo: academicNavigationBar.bottomAnchor)
+        localWebTopConstraint.isActive = true
+        NSLayoutConstraint.activate([
+            webView.leadingAnchor.constraint(equalTo: rootView.leadingAnchor),
+            webView.trailingAnchor.constraint(equalTo: rootView.trailingAnchor),
+            webView.bottomAnchor.constraint(equalTo: rootView.bottomAnchor),
+            academicNavigationBar.topAnchor.constraint(equalTo: rootView.topAnchor),
+            academicNavigationBar.leadingAnchor.constraint(equalTo: rootView.leadingAnchor),
+            academicNavigationBar.trailingAnchor.constraint(equalTo: rootView.trailingAnchor),
+            academicNavigationBar.bottomAnchor.constraint(equalTo: rootView.safeAreaLayoutGuide.topAnchor, constant: 50)
+        ])
+        view = rootView
         configureWebViewScrollBehavior()
-        view = webView
+    }
+
+    private func makeAcademicNavigationBar() -> UIVisualEffectView {
+        let bar = UIVisualEffectView(effect: UIBlurEffect(style: .systemChromeMaterial))
+        bar.isHidden = true
+        bar.layer.shadowColor = UIColor.black.cgColor
+        bar.layer.shadowOpacity = 0.08
+        bar.layer.shadowRadius = 8
+        bar.layer.shadowOffset = CGSize(width: 0, height: 3)
+
+        academicHomeButton = UIButton(type: .system)
+        academicHomeButton.setImage(UIImage(systemName: "house"), for: .normal)
+        academicHomeButton.setTitle(" 鸦鸦", for: .normal)
+        academicHomeButton.titleLabel?.font = .systemFont(ofSize: 14, weight: .bold)
+        academicHomeButton.accessibilityLabel = "返回鸦鸦日程"
+        academicHomeButton.addTarget(self, action: #selector(returnHomeFromAcademicToolbar), for: .touchUpInside)
+
+        academicBackButton = UIButton(type: .system)
+        academicBackButton.setImage(UIImage(systemName: "chevron.backward"), for: .normal)
+        academicBackButton.accessibilityLabel = "后退"
+        academicBackButton.addTarget(self, action: #selector(goBackInAcademicToolbar), for: .touchUpInside)
+
+        academicForwardButton = UIButton(type: .system)
+        academicForwardButton.setImage(UIImage(systemName: "chevron.forward"), for: .normal)
+        academicForwardButton.accessibilityLabel = "前进"
+        academicForwardButton.addTarget(self, action: #selector(goForwardInAcademicToolbar), for: .touchUpInside)
+
+        academicRefreshButton = UIButton(type: .system)
+        academicRefreshButton.setImage(UIImage(systemName: "arrow.clockwise"), for: .normal)
+        academicRefreshButton.accessibilityLabel = "刷新教务网页"
+        academicRefreshButton.addTarget(self, action: #selector(refreshAcademicToolbar), for: .touchUpInside)
+
+        let buttons = [academicBackButton, academicForwardButton, academicRefreshButton]
+        buttons.forEach { button in
+            button?.tintColor = UIColor(red: 0.1, green: 0.27, blue: 0.55, alpha: 1)
+            button?.backgroundColor = UIColor.secondarySystemBackground.withAlphaComponent(0.78)
+            button?.layer.cornerRadius = 12
+            button?.translatesAutoresizingMaskIntoConstraints = false
+            button?.widthAnchor.constraint(equalToConstant: 40).isActive = true
+            button?.heightAnchor.constraint(equalToConstant: 40).isActive = true
+        }
+        academicHomeButton.tintColor = UIColor(red: 0.08, green: 0.38, blue: 0.34, alpha: 1)
+        academicHomeButton.backgroundColor = UIColor.secondarySystemBackground.withAlphaComponent(0.78)
+        academicHomeButton.layer.cornerRadius = 12
+        academicHomeButton.heightAnchor.constraint(equalToConstant: 40).isActive = true
+
+        let spacer = UIView()
+        spacer.setContentHuggingPriority(.defaultLow, for: .horizontal)
+        let stack = UIStackView(arrangedSubviews: [academicHomeButton, spacer, academicBackButton, academicForwardButton, academicRefreshButton])
+        stack.axis = .horizontal
+        stack.alignment = .center
+        stack.spacing = 8
+        stack.translatesAutoresizingMaskIntoConstraints = false
+        bar.contentView.addSubview(stack)
+        NSLayoutConstraint.activate([
+            stack.leadingAnchor.constraint(equalTo: bar.contentView.leadingAnchor, constant: 12),
+            stack.trailingAnchor.constraint(equalTo: bar.contentView.trailingAnchor, constant: -12),
+            stack.bottomAnchor.constraint(equalTo: bar.contentView.bottomAnchor, constant: -5),
+            stack.heightAnchor.constraint(equalToConstant: 40)
+        ])
+        return bar
     }
 
     private func makeAcademicWorkerConfiguration() -> WKWebViewConfiguration {
@@ -304,6 +403,14 @@ final class ViewController: UIViewController, WKNavigationDelegate, WKUIDelegate
 
     private func applyWebInteractionMode(academic: Bool, resetZoom: Bool = false) {
         guard webView != nil else { return }
+        academicNavigationBar.isHidden = !academic
+        if academic {
+            localWebTopConstraint.isActive = false
+            academicWebTopConstraint.isActive = true
+        } else {
+            academicWebTopConstraint.isActive = false
+            localWebTopConstraint.isActive = true
+        }
         let scrollView = webView.scrollView
         if !academic {
             if resetZoom || scrollView.zoomScale != 1 {
@@ -315,6 +422,7 @@ final class ViewController: UIViewController, WKNavigationDelegate, WKUIDelegate
             scrollView.pinchGestureRecognizer?.isEnabled = false
             webView.allowsBackForwardNavigationGestures = false
             academicWebInteractionActive = false
+            updateAcademicNavigationBarState()
             return
         }
         scrollView.minimumZoomScale = 0.35
@@ -328,6 +436,40 @@ final class ViewController: UIViewController, WKNavigationDelegate, WKUIDelegate
         scrollView.pinchGestureRecognizer?.isEnabled = true
         webView.allowsBackForwardNavigationGestures = true
         academicWebInteractionActive = true
+        updateAcademicNavigationBarState()
+    }
+
+    @objc private func returnHomeFromAcademicToolbar() {
+        webView.stopLoading()
+        loadLocalApp()
+    }
+
+    @objc private func goBackInAcademicToolbar() {
+        guard webView.canGoBack else { return }
+        webView.goBack()
+        updateAcademicNavigationBarState()
+    }
+
+    @objc private func goForwardInAcademicToolbar() {
+        guard webView.canGoForward else { return }
+        webView.goForward()
+        updateAcademicNavigationBarState()
+    }
+
+    @objc private func refreshAcademicToolbar() {
+        guard isTrustedAcademicURL(webView.url) else { return }
+        webView.reload()
+        updateAcademicNavigationBarState()
+    }
+
+    private func updateAcademicNavigationBarState() {
+        guard academicNavigationBar != nil else { return }
+        academicBackButton?.isEnabled = webView?.canGoBack == true
+        academicForwardButton?.isEnabled = webView?.canGoForward == true
+        academicRefreshButton?.isEnabled = isTrustedAcademicURL(webView?.url)
+        academicBackButton?.alpha = academicBackButton?.isEnabled == true ? 1 : 0.36
+        academicForwardButton?.alpha = academicForwardButton?.isEnabled == true ? 1 : 0.36
+        academicRefreshButton?.alpha = academicRefreshButton?.isEnabled == true ? 1 : 0.36
     }
 
     func viewForZooming(in scrollView: UIScrollView) -> UIView? {
@@ -391,6 +533,17 @@ final class ViewController: UIViewController, WKNavigationDelegate, WKUIDelegate
         webView.evaluateJavaScript(script)
     }
 
+    func webView(_ webView: WKWebView, didStartProvisionalNavigation navigation: WKNavigation!) {
+        guard webView === self.webView else { return }
+        updateAcademicNavigationBarState()
+    }
+
+    func webView(_ webView: WKWebView, didCommit navigation: WKNavigation!) {
+        guard webView === self.webView else { return }
+        applyWebInteractionMode(for: webView.url)
+        updateAcademicNavigationBarState()
+    }
+
     func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) {
         guard let url = webView.url else { return }
         if webView === academicWorkerWebView {
@@ -401,6 +554,7 @@ final class ViewController: UIViewController, WKNavigationDelegate, WKUIDelegate
             return
         }
         applyWebInteractionMode(for: url)
+        updateAcademicNavigationBarState()
         if isLocalAppURL(url) {
             pushKeyboardInset(lastKeyboardInset < 0 ? 0 : lastKeyboardInset)
             pushReminderPermissionStatus()
@@ -460,12 +614,19 @@ final class ViewController: UIViewController, WKNavigationDelegate, WKUIDelegate
             return
         }
         if isLocalAppURL(url) || isTrustedAcademicURL(url) {
-            applyWebInteractionMode(for: url, resetZoom: isLocalAppURL(url))
+            if navigationAction.targetFrame?.isMainFrame != false {
+                applyWebInteractionMode(for: url, resetZoom: isLocalAppURL(url))
+            }
             decisionHandler(.allow)
             return
         }
         if ["http", "https"].contains(url.scheme?.lowercased() ?? "") {
-            openExternalURL(url)
+            let isMainFrame = navigationAction.targetFrame?.isMainFrame ?? true
+            if isMainFrame, navigationAction.navigationType == .linkActivated {
+                openExternalURL(url)
+            } else if isMainFrame, isTrustedAcademicURL(webView.url) {
+                setPortalActionStatus("已阻止离开北师大域名的自动跳转；如需打开外链请直接点击链接")
+            }
             decisionHandler(.cancel)
             return
         }
@@ -495,7 +656,8 @@ final class ViewController: UIViewController, WKNavigationDelegate, WKUIDelegate
         }
         if isLocalAppURL(url) || isTrustedAcademicURL(url) {
             webView.load(navigationAction.request)
-        } else if ["http", "https"].contains(url.scheme?.lowercased() ?? "") {
+        } else if ["http", "https"].contains(url.scheme?.lowercased() ?? ""),
+                  navigationAction.navigationType == .linkActivated {
             openExternalURL(url)
         }
         return nil
@@ -746,6 +908,7 @@ final class ViewController: UIViewController, WKNavigationDelegate, WKUIDelegate
 
     private func loadLocalApp() {
         hidePortalTermOverlay()
+        latestAcademicFrameRequestId = ""
         applyWebInteractionMode(academic: false, resetZoom: true)
         guard let url = Bundle.main.url(forResource: "index", withExtension: "html", subdirectory: "Web"),
               let webRoot = Bundle.main.resourceURL?.appendingPathComponent("Web") else {
@@ -815,12 +978,22 @@ final class ViewController: UIViewController, WKNavigationDelegate, WKUIDelegate
             startAcademicImport(body)
         case "openFileImport":
             openNativeFileImport()
+        case "ackAcademicImport":
+            acknowledgeAcademicImportDelivery(body)
+        case "ackNativeFileImport":
+            acknowledgeNativeFileImportDelivery(body)
+        case "nackAcademicImport":
+            rejectAcademicImportDelivery(body)
+        case "nackNativeFileImport":
+            rejectNativeFileImportDelivery(body)
         case "returnHome":
             loadLocalApp()
         case "queueAcademicAutoImport":
             queueAcademicAutoImport(body)
         case "academicFrameSnapshot":
             storeAcademicFrameSnapshot(body)
+        case "beginAcademicFrameRequest":
+            beginAcademicFrameRequest(body)
         case "requestAcademicFrameImport":
             importFromAcademicFrameCache(body)
         case "captureAcademicPage":
@@ -863,23 +1036,37 @@ final class ViewController: UIViewController, WKNavigationDelegate, WKUIDelegate
     }
 
     private func openAcademicPortal() {
-        let now = Date().timeIntervalSince1970
-        guard now - lastPortalOpenAt >= portalOpenCooldown else { return }
-        lastPortalOpenAt = now
+        if !failedImportDeliveryId.isEmpty, failedImportDeliveryId == pendingImportDeliveryId {
+            pendingImportDeliveryBatch.removeAll()
+            pendingImportDeliveryId = ""
+            failedImportDeliveryId = ""
+        }
+        if isTrustedAcademicURL(webView.url) {
+            applyWebInteractionMode(academic: true)
+            updateAcademicNavigationBarState()
+            setPortalActionStatus("已在教务门户，请完成检索后使用页内导入按钮")
+            return
+        }
+        academicFrameSnapshots.removeAll()
+        latestAcademicFrameRequestId = ""
         pendingAcademicAutoImportKind = ""
         pendingAcademicTermLabel = ""
         pendingAcademicTermStart = ""
         hidePortalTermOverlay()
         applyWebInteractionMode(academic: true)
-        setPortalActionStatus("请手动登录并进入课表或考试页面后导入")
+        setPortalActionStatus("请登录门户，进入课表或考试页面并完成检索后导入")
         webView.load(URLRequest(url: portalURL))
     }
 
     private func startAcademicImport(_ body: [String: Any]) {
+        let kind = normalizedAcademicImportKind(stringValue(body["kind"]))
         pendingAcademicAutoImportKind = ""
         pendingAcademicTermLabel = ""
         pendingAcademicTermStart = ""
-        setPortalActionStatus("后台自动导入已移除，请使用网页手动导入")
+        openAcademicPortal()
+        setPortalActionStatus(kind == "exam"
+            ? "请登录并进入考试安排，完成查询后点页内“导入考试”"
+            : "请登录并进入我的课表，选择学期检索后点页内“导入课表”")
     }
 
     private func academicImportURL(kind: String) -> URL {
@@ -890,6 +1077,11 @@ final class ViewController: UIViewController, WKNavigationDelegate, WKUIDelegate
     }
 
     private func openNativeFileImport() {
+        if !failedFileImportDeliveryId.isEmpty, failedFileImportDeliveryId == pendingFileImportDeliveryId {
+            pendingFileImportDeliveryJson = nil
+            pendingFileImportDeliveryId = ""
+            failedFileImportDeliveryId = ""
+        }
         let picker = UIDocumentPickerViewController(forOpeningContentTypes: supportedImportContentTypes(), asCopy: true)
         picker.delegate = self
         picker.allowsMultipleSelection = false
@@ -979,19 +1171,10 @@ final class ViewController: UIViewController, WKNavigationDelegate, WKUIDelegate
             deliverNativeFileImportError("文件导入失败，请重新选择")
             return false
         }
-        if preferDeferred || !isLocalAppURL(webView.url) {
-            pendingFileImportJsonQueue.append(json)
-            return true
+        pendingFileImportJsonQueue.append(json)
+        if !preferDeferred, isLocalAppURL(webView.url) {
+            deliverPendingFileImportIfNeeded()
         }
-        let script = """
-        window.__yayaPendingFileImport = \(json);
-        try {
-          window.dispatchEvent(new CustomEvent('yaya-native-file-import-ready', { detail: window.__yayaPendingFileImport }));
-        } catch (error) {
-          try { window.dispatchEvent(new Event('yaya-native-file-import-ready')); } catch (ignored) {}
-        }
-        """
-        webView.evaluateJavaScript(script)
         return true
     }
 
@@ -1005,15 +1188,10 @@ final class ViewController: UIViewController, WKNavigationDelegate, WKUIDelegate
               let json = String(data: jsonData, encoding: .utf8) else {
             return
         }
-        let script = """
-        window.__yayaPendingFileImport = \(json);
-        try {
-          window.dispatchEvent(new CustomEvent('yaya-native-file-import-ready', { detail: window.__yayaPendingFileImport }));
-        } catch (error) {
-          try { window.dispatchEvent(new Event('yaya-native-file-import-ready')); } catch (ignored) {}
+        pendingFileImportJsonQueue.append(json)
+        if isLocalAppURL(webView.url) {
+            deliverPendingFileImportIfNeeded()
         }
-        """
-        webView.evaluateJavaScript(script)
     }
 
     private func deliverNativeFileImportCancelled() {
@@ -1026,15 +1204,10 @@ final class ViewController: UIViewController, WKNavigationDelegate, WKUIDelegate
               let json = String(data: jsonData, encoding: .utf8) else {
             return
         }
-        let script = """
-        window.__yayaPendingFileImport = \(json);
-        try {
-          window.dispatchEvent(new CustomEvent('yaya-native-file-import-ready', { detail: window.__yayaPendingFileImport }));
-        } catch (error) {
-          try { window.dispatchEvent(new Event('yaya-native-file-import-ready')); } catch (ignored) {}
+        pendingFileImportJsonQueue.append(json)
+        if isLocalAppURL(webView.url) {
+            deliverPendingFileImportIfNeeded()
         }
-        """
-        webView.evaluateJavaScript(script)
     }
 
     @discardableResult
@@ -1174,8 +1347,6 @@ final class ViewController: UIViewController, WKNavigationDelegate, WKUIDelegate
         (function() {
           if (window.__yayaPortalNavigationHelper) return;
           window.__yayaPortalNavigationHelper = true;
-          var originalOpen = window.__yayaPortalOriginalOpen || window.open;
-          window.__yayaPortalOriginalOpen = originalOpen;
           function exportLike(value) {
             value = String(value || '').toLowerCase();
             return /导出|下载|课表|excel|xls|xlsx|csv|export|download|down|file|dc|exp/.test(value);
@@ -1199,16 +1370,8 @@ final class ViewController: UIViewController, WKNavigationDelegate, WKUIDelegate
           }
           function forceSelf() {
             try {
-              window.open = function(url, target, features) {
-                if (url) {
-                  if (exportLike(url) && originalOpen) return originalOpen.call(window, url, target || '_blank', features);
-                  try { location.href = url; } catch (error) { window.location.href = url; }
-                }
-                return window;
-              };
-            } catch (error) {}
-            try {
               Array.prototype.slice.call(document.querySelectorAll('a[target],form[target],area[target]')).forEach(function(node) {
+                if (String(node.getAttribute('target') || '').toLowerCase() !== '_blank') return;
                 if (exportLikeNode(node)) return;
                 try { node.setAttribute('target', '_self'); } catch (error) {}
               });
@@ -1217,7 +1380,7 @@ final class ViewController: UIViewController, WKNavigationDelegate, WKUIDelegate
           document.addEventListener('click', function(event) {
             try {
               var link = event.target && event.target.closest && event.target.closest('a[target],area[target]');
-              if (link && link.href && !exportLikeNode(link)) link.setAttribute('target', '_self');
+              if (link && link.href && String(link.getAttribute('target') || '').toLowerCase() === '_blank' && !exportLikeNode(link)) link.setAttribute('target', '_self');
             } catch (error) {}
           }, true);
           forceSelf();
@@ -1272,18 +1435,39 @@ final class ViewController: UIViewController, WKNavigationDelegate, WKUIDelegate
         guard isTrustedAcademicURL(URL(string: url)) else { return }
         let courseScore = Int(numberValue(body["courseScore"]))
         let examScore = Int(numberValue(body["examScore"]))
-        guard max(courseScore, examScore) >= 42 else { return }
+        let reportedKinds = Set((body["kinds"] as? [Any] ?? []).map { stringValue($0).lowercased() })
+        var kinds = Set<String>()
+        if reportedKinds.contains("course"), courseScore >= 46 { kinds.insert("course") }
+        if reportedKinds.contains("exam"), examScore >= 42 { kinds.insert("exam") }
+        if kinds.isEmpty {
+            if courseScore >= 46, examScore < 42 || courseScore >= examScore {
+                kinds.insert("course")
+            } else if examScore >= 42 {
+                kinds.insert("exam")
+            }
+        }
+        guard !kinds.isEmpty else { return }
+        let capturedAt = Date().timeIntervalSince1970
+        let requestId = stringValue(body["requestId"])
+        if !latestAcademicFrameRequestId.isEmpty,
+           !requestId.isEmpty,
+           requestId != latestAcademicFrameRequestId {
+            return
+        }
         let snapshot = AcademicFrameSnapshot(
             url: url,
             title: stringValue(body["title"]),
             text: limitedImportText(stringValue(body["text"])),
             html: limitedImportText(stringValue(body["html"])),
+            kinds: kinds,
+            requestId: requestId,
             courseScore: courseScore,
             examScore: examScore,
-            capturedAt: Date().timeIntervalSince1970
+            capturedAt: capturedAt
         )
         academicFrameSnapshots.removeAll { existing in
-            existing.url == snapshot.url && existing.title == snapshot.title
+            capturedAt - existing.capturedAt > academicFrameSnapshotMaxAge
+                || existing.url == snapshot.url
         }
         academicFrameSnapshots.append(snapshot)
         if academicFrameSnapshots.count > 24 {
@@ -1291,24 +1475,66 @@ final class ViewController: UIViewController, WKNavigationDelegate, WKUIDelegate
         }
     }
 
+    private func beginAcademicFrameRequest(_ body: [String: Any]) {
+        let requestId = stringValue(body["requestId"])
+        guard !requestId.isEmpty else { return }
+        latestAcademicFrameRequestId = requestId
+    }
+
     private func importFromAcademicFrameCache(_ body: [String: Any]) {
         let kind = normalizedAcademicImportKind(stringValue(body["kind"]))
+        let requestId = stringValue(body["requestId"])
+        let attempt = max(0, Int(numberValue(body["attempt"])))
+        if attempt == 0, !requestId.isEmpty {
+            latestAcademicFrameRequestId = requestId
+        }
+        guard requestId.isEmpty || requestId == latestAcademicFrameRequestId else { return }
         let now = Date().timeIntervalSince1970
-        let best = academicFrameSnapshots
-            .filter { now - $0.capturedAt < 300 }
-            .sorted { first, second in
-                kind == "exam" ? first.examScore > second.examScore : first.courseScore > second.courseScore
+        let fresh = academicFrameSnapshots.filter {
+            now - $0.capturedAt >= 0 && now - $0.capturedAt <= academicFrameSnapshotMaxAge
+        }
+        let matchingKind = fresh.filter { $0.kinds.contains(kind) }
+        let matching = matchingKind.filter { requestId.isEmpty || $0.requestId == requestId }
+        if matching.isEmpty, !requestId.isEmpty, attempt < 4 {
+            var retryBody = body
+            retryBody["attempt"] = attempt + 1
+            setPortalActionStatus(kind == "exam" ? "正在等待最新考试 frame 回传（\(attempt + 1)/4）" : "正在等待最新课表 frame 回传（\(attempt + 1)/4）")
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.3) { [weak self] in
+                self?.importFromAcademicFrameCache(retryBody)
             }
-            .first { snapshot in
-                kind == "exam" ? snapshot.examScore >= 42 : snapshot.courseScore >= 46
-            }
-        guard let snapshot = best else {
-            setPortalActionStatus(kind == "exam" ? "未发现可用考试缓存，请手动进入考试安排页后重试" : "未发现可用课表缓存，请手动进入我的课表后重试")
             return
+        }
+        guard !matching.isEmpty else {
+            if requestId == latestAcademicFrameRequestId {
+                latestAcademicFrameRequestId = ""
+            }
+            if academicFrameSnapshots.isEmpty {
+                setPortalActionStatus(kind == "exam" ? "尚未采集到考试页面，请先进入考试安排并完成查询" : "尚未采集到课表页面，请先进入“网上选课-我的课表”并完成检索")
+            } else if fresh.isEmpty {
+                setPortalActionStatus(kind == "exam" ? "考试页面缓存已过期，请回到考试安排页刷新后重试" : "课表页面缓存已过期，请回到我的课表刷新当前学期后重试")
+            } else if !requestId.isEmpty, !matchingKind.isEmpty {
+                setPortalActionStatus(kind == "exam" ? "最新考试 frame 尚未回传，请在考试页稍候后重试" : "最新课表 frame 尚未回传，请在课表页稍候后重试")
+            } else {
+                setPortalActionStatus(kind == "exam" ? "最近采集到的是课表内容，请进入考试安排页后重试" : "最近采集到的是考试内容，请进入我的课表并检索当前学期后重试")
+            }
+            return
+        }
+        let newestCapturedAt = matching.map(\.capturedAt).max() ?? now
+        let newestBatch = matching.filter {
+            newestCapturedAt - $0.capturedAt <= academicFrameSnapshotBatchWindow
+        }
+        let snapshot = newestBatch.sorted { first, second in
+            let firstScore = kind == "exam" ? first.examScore : first.courseScore
+            let secondScore = kind == "exam" ? second.examScore : second.courseScore
+            if firstScore != secondScore { return firstScore > secondScore }
+            return first.capturedAt > second.capturedAt
+        }.first ?? matching.max { $0.capturedAt < $1.capturedAt }!
+        if requestId == latestAcademicFrameRequestId {
+            latestAcademicFrameRequestId = ""
         }
         let payload: [String: Any] = [
             "kind": kind,
-            "title": "\(snapshot.title) frame缓存",
+            "title": "\(snapshot.title) 最新frame缓存",
             "url": snapshot.url,
             "text": snapshot.text,
             "html": snapshot.html,
@@ -1457,7 +1683,9 @@ final class ViewController: UIViewController, WKNavigationDelegate, WKUIDelegate
                 optionStack.addArrangedSubview(button)
             }
             stack.addArrangedSubview(scroll)
-            scroll.heightAnchor.constraint(equalToConstant: min(360, max(150, CGFloat(options.count * 54)))).isActive = true
+            let preferredScrollHeight = scroll.heightAnchor.constraint(equalToConstant: min(360, max(150, CGFloat(options.count * 54))))
+            preferredScrollHeight.priority = .defaultHigh
+            preferredScrollHeight.isActive = true
             NSLayoutConstraint.activate([
                 optionStack.topAnchor.constraint(equalTo: scroll.contentLayoutGuide.topAnchor),
                 optionStack.leadingAnchor.constraint(equalTo: scroll.contentLayoutGuide.leadingAnchor),
@@ -1475,11 +1703,17 @@ final class ViewController: UIViewController, WKNavigationDelegate, WKUIDelegate
 
             overlay.addSubview(card)
             self.view.addSubview(overlay)
+            let adaptiveWidth = card.widthAnchor.constraint(equalTo: overlay.widthAnchor, constant: -48)
+            adaptiveWidth.priority = .defaultHigh
             NSLayoutConstraint.activate([
                 card.centerXAnchor.constraint(equalTo: overlay.centerXAnchor),
                 card.centerYAnchor.constraint(equalTo: overlay.centerYAnchor),
+                card.topAnchor.constraint(greaterThanOrEqualTo: overlay.safeAreaLayoutGuide.topAnchor, constant: 10),
+                card.bottomAnchor.constraint(lessThanOrEqualTo: overlay.safeAreaLayoutGuide.bottomAnchor, constant: -10),
                 card.widthAnchor.constraint(lessThanOrEqualToConstant: 380),
-                card.widthAnchor.constraint(equalTo: overlay.widthAnchor, constant: -48),
+                card.leadingAnchor.constraint(greaterThanOrEqualTo: overlay.safeAreaLayoutGuide.leadingAnchor, constant: 24),
+                card.trailingAnchor.constraint(lessThanOrEqualTo: overlay.safeAreaLayoutGuide.trailingAnchor, constant: -24),
+                adaptiveWidth,
                 stack.topAnchor.constraint(equalTo: card.contentView.topAnchor, constant: 16),
                 stack.leadingAnchor.constraint(equalTo: card.contentView.leadingAnchor, constant: 18),
                 stack.trailingAnchor.constraint(equalTo: card.contentView.trailingAnchor, constant: -18),
@@ -1661,11 +1895,17 @@ final class ViewController: UIViewController, WKNavigationDelegate, WKUIDelegate
             self.view.addSubview(overlay)
             self.portalTermOverlay = overlay
 
+            let adaptiveWidth = card.widthAnchor.constraint(equalTo: overlay.widthAnchor, constant: -36)
+            adaptiveWidth.priority = .defaultHigh
             NSLayoutConstraint.activate([
                 card.centerXAnchor.constraint(equalTo: overlay.centerXAnchor),
                 card.centerYAnchor.constraint(equalTo: overlay.centerYAnchor),
+                card.topAnchor.constraint(greaterThanOrEqualTo: overlay.safeAreaLayoutGuide.topAnchor, constant: 10),
+                card.bottomAnchor.constraint(lessThanOrEqualTo: overlay.safeAreaLayoutGuide.bottomAnchor, constant: -10),
                 card.widthAnchor.constraint(lessThanOrEqualToConstant: 420),
-                card.widthAnchor.constraint(equalTo: overlay.widthAnchor, constant: -36),
+                card.leadingAnchor.constraint(greaterThanOrEqualTo: overlay.safeAreaLayoutGuide.leadingAnchor, constant: 18),
+                card.trailingAnchor.constraint(lessThanOrEqualTo: overlay.safeAreaLayoutGuide.trailingAnchor, constant: -18),
+                adaptiveWidth,
                 stack.topAnchor.constraint(equalTo: card.contentView.topAnchor, constant: 16),
                 stack.leadingAnchor.constraint(equalTo: card.contentView.leadingAnchor, constant: 18),
                 stack.trailingAnchor.constraint(equalTo: card.contentView.trailingAnchor, constant: -18),
@@ -1778,11 +2018,17 @@ final class ViewController: UIViewController, WKNavigationDelegate, WKUIDelegate
 
             overlay.addSubview(card)
             self.view.addSubview(overlay)
+            let adaptiveWidth = card.widthAnchor.constraint(equalTo: overlay.widthAnchor, constant: -48)
+            adaptiveWidth.priority = .defaultHigh
             NSLayoutConstraint.activate([
                 card.centerXAnchor.constraint(equalTo: overlay.centerXAnchor),
                 card.centerYAnchor.constraint(equalTo: overlay.centerYAnchor),
+                card.topAnchor.constraint(greaterThanOrEqualTo: overlay.safeAreaLayoutGuide.topAnchor, constant: 10),
+                card.bottomAnchor.constraint(lessThanOrEqualTo: overlay.safeAreaLayoutGuide.bottomAnchor, constant: -10),
                 card.widthAnchor.constraint(lessThanOrEqualToConstant: 380),
-                card.widthAnchor.constraint(equalTo: overlay.widthAnchor, constant: -48),
+                card.leadingAnchor.constraint(greaterThanOrEqualTo: overlay.safeAreaLayoutGuide.leadingAnchor, constant: 24),
+                card.trailingAnchor.constraint(lessThanOrEqualTo: overlay.safeAreaLayoutGuide.trailingAnchor, constant: -24),
+                adaptiveWidth,
                 stack.topAnchor.constraint(equalTo: card.contentView.topAnchor, constant: 16),
                 stack.leadingAnchor.constraint(equalTo: card.contentView.leadingAnchor, constant: 18),
                 stack.trailingAnchor.constraint(equalTo: card.contentView.trailingAnchor, constant: -18),
@@ -1858,9 +2104,14 @@ final class ViewController: UIViewController, WKNavigationDelegate, WKUIDelegate
     }
 
     private func drainPendingImportPayload() -> String {
-        guard !pendingImportJsonQueue.isEmpty else { return "" }
-        let queue = pendingImportJsonQueue
-        pendingImportJsonQueue.removeAll()
+        if pendingImportDeliveryBatch.isEmpty {
+            guard !pendingImportJsonQueue.isEmpty else { return "" }
+            pendingImportDeliveryBatch = pendingImportJsonQueue
+            pendingImportJsonQueue.removeAll()
+            pendingImportDeliveryId = UUID().uuidString
+            failedImportDeliveryId = ""
+        }
+        let queue = pendingImportDeliveryBatch
         if queue.count == 1 { return queue[0] }
         let objects = queue.compactMap { item -> Any? in
             guard let data = item.data(using: .utf8) else { return nil }
@@ -1875,9 +2126,52 @@ final class ViewController: UIViewController, WKNavigationDelegate, WKUIDelegate
     }
 
     private func drainPendingFileImportPayload() -> String {
+        if let pendingFileImportDeliveryJson { return pendingFileImportDeliveryJson }
         guard !pendingFileImportJsonQueue.isEmpty else { return "" }
         let json = pendingFileImportJsonQueue.removeFirst()
+        pendingFileImportDeliveryJson = json
+        pendingFileImportDeliveryId = UUID().uuidString
+        failedFileImportDeliveryId = ""
         return json
+    }
+
+    private func acknowledgeAcademicImportDelivery(_ body: [String: Any]) {
+        let deliveryId = stringValue(body["deliveryId"])
+        guard !deliveryId.isEmpty,
+              deliveryId == pendingImportDeliveryId,
+              !pendingImportDeliveryBatch.isEmpty else { return }
+        pendingImportDeliveryBatch.removeAll()
+        pendingImportDeliveryId = ""
+        failedImportDeliveryId = ""
+        if isLocalAppURL(webView.url) {
+            deliverPendingImportIfNeeded()
+        }
+    }
+
+    private func acknowledgeNativeFileImportDelivery(_ body: [String: Any]) {
+        let deliveryId = stringValue(body["deliveryId"])
+        guard !deliveryId.isEmpty,
+              deliveryId == pendingFileImportDeliveryId,
+              pendingFileImportDeliveryJson != nil else { return }
+        pendingFileImportDeliveryJson = nil
+        pendingFileImportDeliveryId = ""
+        failedFileImportDeliveryId = ""
+        if isLocalAppURL(webView.url) {
+            deliverPendingFileImportIfNeeded()
+        }
+    }
+
+    private func rejectAcademicImportDelivery(_ body: [String: Any]) {
+        let deliveryId = stringValue(body["deliveryId"])
+        guard !deliveryId.isEmpty, deliveryId == pendingImportDeliveryId else { return }
+        failedImportDeliveryId = deliveryId
+        setPortalActionStatus("教务回传因运行异常暂未处理，数据仍保留；重新打开教务导入会放弃本次回传并重新采集")
+    }
+
+    private func rejectNativeFileImportDelivery(_ body: [String: Any]) {
+        let deliveryId = stringValue(body["deliveryId"])
+        guard !deliveryId.isEmpty, deliveryId == pendingFileImportDeliveryId else { return }
+        failedFileImportDeliveryId = deliveryId
     }
 
     private func setPortalActionStatus(_ text: String) {
@@ -1941,6 +2235,7 @@ final class ViewController: UIViewController, WKNavigationDelegate, WKUIDelegate
         guard !json.isEmpty else { return }
         let script = """
         window.__yayaPendingImport = \(Self.javaScriptStringLiteral(json));
+        window.__yayaPendingImportDeliveryId = \(Self.javaScriptStringLiteral(pendingImportDeliveryId));
         try { window.dispatchEvent(new Event('yaya-native-import-ready')); } catch (error) {}
         """
         webView.evaluateJavaScript(script)
@@ -1951,6 +2246,7 @@ final class ViewController: UIViewController, WKNavigationDelegate, WKUIDelegate
         guard !json.isEmpty else { return }
         let script = """
         window.__yayaPendingFileImport = \(json);
+        window.__yayaPendingFileImportDeliveryId = \(Self.javaScriptStringLiteral(pendingFileImportDeliveryId));
         try {
           window.dispatchEvent(new CustomEvent('yaya-native-file-import-ready', { detail: window.__yayaPendingFileImport }));
         } catch (error) {
@@ -2041,19 +2337,8 @@ final class ViewController: UIViewController, WKNavigationDelegate, WKUIDelegate
           function forceSelfWindow() {
             allDocs().forEach(function(doc) {
               try {
-                var win = doc.defaultView || window;
-                var originalOpen = win.__yayaPortalOriginalOpen || win.open;
-                win.__yayaPortalOriginalOpen = originalOpen;
-                win.open = function(url, target, features) {
-                  if (url) {
-                    if (exportLike(url) && originalOpen) return originalOpen.call(win, url, target || '_blank', features);
-                    try { win.location.href = url; } catch (error) { location.href = url; }
-                  }
-                  return win;
-                };
-              } catch (error) {}
-              try {
                 Array.prototype.slice.call(doc.querySelectorAll('a[target],form[target],area[target]')).forEach(function(node) {
+                  if (String(node.getAttribute('target') || '').toLowerCase() !== '_blank') return;
                   if (exportLikeNode(node)) return;
                   try { node.setAttribute('target', '_self'); } catch (error) {}
                 });
@@ -2599,10 +2884,18 @@ final class ViewController: UIViewController, WKNavigationDelegate, WKUIDelegate
             }
           }
           function hasUsefulPayload(data, kind) {
-            var text = norm([(data && data.text) || '', (data && data.html) || ''].join(' '));
+            var raw = [(data && data.text) || '', (data && data.html) || ''].join(' ');
+            var text = norm(raw);
             if (!text || text.length < 18) return false;
-            if (kind === 'exam') return /考试|考场|考试时间|考试地点|考试轮次|考核方式|监考|座位|tableId|DataTable|keywords/.test(text) && /20\\d{2}|\\d{1,2}\\s*月\\s*\\d{1,2}\\s*日|\\d{4}[-/]\\d{1,2}[-/]\\d{1,2}/.test(text);
-            return /课表|课程|课程名称|\\[课程号\\]课程名|上课|上课时间、地点|任课|教师|学分|节次|周次|星期|教学班|周[一二三四五六日天]|\\[\\d{1,2}(?:-\\d{1,2})?\\]/.test(text);
+            var structured = /<table|<tbody|<tr|<td|role=.?(table|grid)/i.test(raw);
+            if (kind === 'exam') {
+              var examIdentity = /考试安排|考试科目|课程名称|考试轮次|考核方式|考场|监考|座位/.test(text);
+              var examTime = /考试时间|考试日期|20\\d{2}|\\d{1,2}\\s*月\\s*\\d{1,2}\\s*日|\\d{4}[-/]\\d{1,2}[-/]\\d{1,2}/.test(text);
+              return examIdentity && examTime && (structured || text.length >= 100);
+            }
+            var courseIdentity = /课程名称|\\[课程号\\]课程名|教学班|任课教师|任课|教师|学分/.test(text);
+            var scheduleEvidence = /上课时间、地点|上课时间|节次|周次|星期|周[一二三四五六日天]|第\\s*\\d+\\s*节|\\[\\d{1,2}(?:-\\d{1,2})?\\]/.test(text);
+            return courseIdentity && scheduleEvidence && (structured || text.length >= 120);
           }
           function escapeHtml(value) {
             return String(value || '').replace(/[&<>"']/g, function(ch) {
@@ -2783,10 +3076,17 @@ final class ViewController: UIViewController, WKNavigationDelegate, WKUIDelegate
             if (portalOnly()) {
               return '请在办事大厅进入教务管理系统，再到课表或考试页面导入';
             }
-            var data = collectStructured(kind);
-            if (hasUsefulPayload(data, kind)) return true;
-            if (kind === 'course') return '请先在网页里手动选择学期并检索课表，再点击导入课表';
-            return '请先在网页里打开或检索考试安排，再点击导入考试';
+            return true;
+          }
+          function requestFreshFrameSnapshots(kind) {
+            var requestId = 'yaya-frame-' + Date.now() + '-' + Math.random().toString(36).slice(2, 8);
+            try {
+              post('beginAcademicFrameRequest', { kind: kind, requestId: requestId });
+              window.postMessage({ type: 'yaya-request-academic-snapshot', kind: kind, requestId: requestId }, '*');
+              return requestId;
+            } catch (error) {
+              return '';
+            }
           }
           function finishAcademicImport(kind, data) {
             if (!hasUsefulPayload(data, kind)) return false;
@@ -2798,11 +3098,15 @@ final class ViewController: UIViewController, WKNavigationDelegate, WKUIDelegate
             return true;
           }
           async function runAcademicImport(kind, node) {
-            if (node) node.textContent = kind === 'exam' ? '采集考试中...' : '采集课表中...';
+            if (node) {
+              node.disabled = true;
+              node.setAttribute('aria-busy', 'true');
+              node.textContent = kind === 'exam' ? '采集考试中...' : '采集课表中...';
+            }
             setStatus(kind === 'exam' ? '正在读取考试页面结构' : '正在读取课表页面结构');
             try {
               var ready = await prepareAcademicImport(kind);
-              if (ready !== true) {
+              if (typeof ready === 'string' && ready) {
                 setStatus(ready || (kind === 'exam' ? '请进入考试安排页后再导入' : '请进入我的课表页后再导入'));
                 return;
               }
@@ -2823,13 +3127,20 @@ final class ViewController: UIViewController, WKNavigationDelegate, WKUIDelegate
                 setStatus(kind === 'exam' ? '已从页面文本抓取考试' : '已从页面文本抓取课表，请确认学期');
                 return;
               }
-              if (post('requestAcademicFrameImport', { kind: kind })) {
-                setStatus(kind === 'exam' ? '正在尝试读取考试 frame 缓存；若失败请手动进入考试安排页后重试' : '正在尝试读取课表 frame 缓存；若失败请手动进入“网上选课-我的课表”后重试');
+              setStatus(kind === 'exam' ? '正在刷新考试 frame 缓存' : '正在刷新课表 frame 缓存');
+              var frameRequestId = requestFreshFrameSnapshots(kind);
+              await sleep(420);
+              setStatus(kind === 'exam' ? '正在读取最新考试 frame 缓存' : '正在读取最新课表 frame 缓存');
+              if (post('requestAcademicFrameImport', { kind: kind, requestId: frameRequestId })) {
                 return;
               }
               setStatus(kind === 'exam' ? '未抓取到考试，请进入考试安排页或使用网页导出后重试' : '未抓取到课表，请进入“网上选课-我的课表”检索，或使用网页导出后重试');
             } finally {
-              if (node) node.textContent = kind === 'exam' ? '导入考试' : '导入课表';
+              if (node) {
+                node.disabled = false;
+                node.removeAttribute('aria-busy');
+                node.textContent = kind === 'exam' ? '导入考试' : '导入课表';
+              }
             }
           }
           function ymd(date) {
@@ -3087,6 +3398,7 @@ final class ViewController: UIViewController, WKNavigationDelegate, WKUIDelegate
             var panel = portalColor('panel', '#eff6ff');
             var chip = document.createElement('button');
             chip.id = 'yaya-sync-panel';
+            chip.dataset.yayaPanelMode = 'login';
             chip.type = 'button';
             chip.textContent = '返回鸦鸦';
             chip.setAttribute('aria-label', '返回鸦鸦日程');
@@ -3103,6 +3415,7 @@ final class ViewController: UIViewController, WKNavigationDelegate, WKUIDelegate
             if (old) old.remove();
             var box = document.createElement('div');
             box.id = 'yaya-sync-panel';
+            box.dataset.yayaPanelMode = 'tools';
             box.setAttribute('aria-label', '鸦鸦日程导入工具');
             var accent = portalColor('accent', '#2563eb');
             var warm = portalColor('warm', '#14b8a6');
@@ -3112,7 +3425,7 @@ final class ViewController: UIViewController, WKNavigationDelegate, WKUIDelegate
             var card = portalColor('card', '#ffffff');
             var radius = Math.max(20, Math.min(36, portalNumber('radius', 22) + 4));
             var control = mixHex(panel, accent, 0.08);
-            box.style.cssText = 'position:fixed;right:10px;bottom:calc(env(safe-area-inset-bottom,0px) + 10px);z-index:2147483646;display:grid;grid-template-columns:repeat(2,minmax(0,1fr));grid-template-rows:minmax(48px,1fr) minmax(48px,1fr) auto auto;gap:10px;width:min(320px,calc(100vw - 20px));min-width:188px;min-height:164px;max-width:calc(100vw - 20px);max-height:calc(100vh - 20px);overflow:hidden;padding:11px 12px 8px;border:1px solid rgba(255,255,255,.72);border-radius:' + radius + 'px;background:linear-gradient(145deg,' + rgba(card,.94) + ',' + rgba(control,.82) + ');box-shadow:0 18px 46px ' + rgba(accent,.24) + ',inset 0 1px 0 rgba(255,255,255,.86);-webkit-backdrop-filter:blur(18px) saturate(1.35);backdrop-filter:blur(18px) saturate(1.35);font-family:system-ui,-apple-system,BlinkMacSystemFont,sans-serif;color:' + ink + ';user-select:none;-webkit-user-select:none;touch-action:manipulation;pointer-events:auto';
+            box.style.cssText = 'position:fixed;right:10px;bottom:calc(env(safe-area-inset-bottom,0px) + 10px);z-index:2147483646;display:grid;grid-template-columns:repeat(2,minmax(0,1fr));grid-template-rows:minmax(46px,1fr) minmax(46px,1fr) auto auto;gap:8px;width:min(286px,calc(100vw - 20px));min-width:176px;min-height:150px;max-width:calc(100vw - 20px);max-height:calc(100vh - 20px);overflow:hidden;padding:9px 10px 7px;border:1px solid rgba(255,255,255,.72);border-radius:' + radius + 'px;background:linear-gradient(145deg,' + rgba(card,.94) + ',' + rgba(control,.82) + ');box-shadow:0 18px 46px ' + rgba(accent,.24) + ',inset 0 1px 0 rgba(255,255,255,.86);-webkit-backdrop-filter:blur(18px) saturate(1.35);backdrop-filter:blur(18px) saturate(1.35);font-family:system-ui,-apple-system,BlinkMacSystemFont,sans-serif;color:' + ink + ';user-select:none;-webkit-user-select:none;touch-action:manipulation;pointer-events:auto';
             function button(text, tone, fn) {
               var node = document.createElement('button');
               node.type = 'button';
@@ -3167,8 +3480,8 @@ final class ViewController: UIViewController, WKNavigationDelegate, WKUIDelegate
             }
             function resize(width, height) {
               var margin = 10;
-              var nextWidth = Math.min(Math.max(width, 188), Math.max(188, window.innerWidth - margin * 2));
-              var nextHeight = Math.min(Math.max(height, 164), Math.max(164, window.innerHeight - margin * 2));
+              var nextWidth = Math.min(Math.max(width, 176), Math.max(176, window.innerWidth - margin * 2));
+              var nextHeight = Math.min(Math.max(height, 150), Math.max(150, window.innerHeight - margin * 2));
               box.style.width = Math.round(nextWidth) + 'px';
               box.style.height = Math.round(nextHeight) + 'px';
               var r = box.getBoundingClientRect();
@@ -3229,7 +3542,10 @@ final class ViewController: UIViewController, WKNavigationDelegate, WKUIDelegate
             document.documentElement.appendChild(box);
           }
           function renderImportPanelWhenReady() {
-            if (hasVisiblePasswordField()) {
+            var mode = hasVisiblePasswordField() ? 'login' : 'tools';
+            var existing = document.getElementById('yaya-sync-panel');
+            if (existing && existing.dataset.yayaPanelMode === mode) return;
+            if (mode === 'login') {
               makeLoginExitChip();
               return;
             }
@@ -3912,6 +4228,15 @@ final class ViewController: UIViewController, WKNavigationDelegate, WKUIDelegate
           try {
             if (window.__yayaAcademicFrameCaptureReady) return;
             window.__yayaAcademicFrameCaptureReady = true;
+            var stopped = false;
+            var pendingTimer = 0;
+            var initialTimer = 0;
+            var lastCaptureAt = 0;
+            var observer = null;
+            var minimumCaptureInterval = 2000;
+            var automaticCaptureBudget = 3;
+            var snapshotRequestHandler = null;
+            var activeRequestId = '';
             function norm(value) {
               return String(value || '').replace(/\\s+/g, ' ').trim();
             }
@@ -3919,6 +4244,7 @@ final class ViewController: UIViewController, WKNavigationDelegate, WKUIDelegate
               var host = String(location.hostname || '').toLowerCase();
               return /(^|\\.)bnu\\.edu\\.cn$/.test(host);
             }
+            if (!trustedHost()) return;
             function score(kind, value) {
               var raw = String(value || '');
               var text = norm(raw);
@@ -3933,8 +4259,8 @@ final class ViewController: UIViewController, WKNavigationDelegate, WKUIDelegate
               if (/登录|密码|验证码|统一身份认证/.test(text) && result < 54) result -= 28;
               return result;
             }
-            function postSnapshot() {
-              if (!trustedHost() || !document.body) return;
+            function postSnapshot(force) {
+              if (stopped || !trustedHost() || !document.body) return;
               var html = '';
               try {
                 html = document.body.innerHTML || document.documentElement.outerHTML || '';
@@ -3947,22 +4273,112 @@ final class ViewController: UIViewController, WKNavigationDelegate, WKUIDelegate
               var courseScore = score('course', combined);
               var examScore = score('exam', combined);
               if (Math.max(courseScore, examScore) < 42) return;
-              var signature = location.href + '|' + document.title + '|' + courseScore + '|' + examScore + '|' + norm(text).slice(0, 120);
-              if (signature === window.__yayaAcademicFrameSnapshotSignature) return;
+              var normalizedText = norm(text);
+              var kindContext = norm(location.href + ' ' + document.title + ' ' + normalizedText.slice(0, 16000));
+              var kinds = [];
+              if (courseScore >= 46 && /xkjg|wdkb|我的课表|个人课表|课程表|课表|课程名称|上课时间、地点/.test(kindContext)) kinds.push('course');
+              if (examScore >= 42 && /ksap|考试安排|考试时间|考试地点|考场|座位/.test(kindContext)) kinds.push('exam');
+              if (!kinds.length) kinds.push(examScore > courseScore ? 'exam' : 'course');
+              var signature = location.href + '|' + document.title + '|' + courseScore + '|' + examScore + '|' + normalizedText.length + '|' + normalizedText.slice(0, 180) + '|' + normalizedText.slice(-180);
+              if (!force && signature === window.__yayaAcademicFrameSnapshotSignature) return;
               window.__yayaAcademicFrameSnapshotSignature = signature;
-              window.webkit.messageHandlers.yayaBridge.postMessage({
-                type: 'academicFrameSnapshot',
-                url: String(location.href || ''),
-                title: String(document.title || ''),
-                text: String(text || '').slice(0, 120000),
-                html: String(html || '').slice(0, 260000),
-                courseScore: courseScore,
-                examScore: examScore
-              });
+              try {
+                window.webkit.messageHandlers.yayaBridge.postMessage({
+                  type: 'academicFrameSnapshot',
+                  url: String(location.href || ''),
+                  title: String(document.title || ''),
+                  text: String(text || '').slice(0, 120000),
+                  html: String(html || '').slice(0, 260000),
+                  kinds: kinds,
+                  requestId: activeRequestId,
+                  courseScore: courseScore,
+                  examScore: examScore
+                });
+              } catch (error) {}
             }
-            postSnapshot();
-            setTimeout(postSnapshot, 700);
-            setTimeout(postSnapshot, 1800);
+            function captureNow(force) {
+              if (stopped) return;
+              lastCaptureAt = Date.now();
+              postSnapshot(Boolean(force));
+            }
+            function scheduleSnapshot(delay) {
+              if (stopped || !trustedHost() || pendingTimer || automaticCaptureBudget <= 0) return;
+              var elapsed = Date.now() - lastCaptureAt;
+              var wait = Math.max(Number(delay) || 0, minimumCaptureInterval - elapsed, 0);
+              pendingTimer = window.setTimeout(function() {
+                pendingTimer = 0;
+                automaticCaptureBudget -= 1;
+                captureNow(false);
+              }, wait);
+            }
+            function installSnapshotRequestBridge() {
+              snapshotRequestHandler = function(event) {
+                var data = event && event.data;
+                if (!data || data.type !== 'yaya-request-academic-snapshot') return;
+                activeRequestId = String(data.requestId || '');
+                if (pendingTimer) window.clearTimeout(pendingTimer);
+                pendingTimer = window.setTimeout(function() {
+                  pendingTimer = 0;
+                  captureNow(true);
+                }, 90);
+                try {
+                  for (var i = 0; i < window.frames.length; i += 1) {
+                    window.frames[i].postMessage(data, '*');
+                  }
+                } catch (error) {}
+              };
+              window.addEventListener('message', snapshotRequestHandler, false);
+            }
+            function observeChanges() {
+              if (!window.MutationObserver || !document.documentElement) return;
+              try {
+                observer = new MutationObserver(function() {
+                  scheduleSnapshot(420);
+                });
+                observer.observe(document.documentElement, {
+                  childList: true,
+                  subtree: true,
+                  characterData: true
+                });
+              } catch (error) {}
+            }
+            function stopCapture() {
+              stopped = true;
+              if (pendingTimer) window.clearTimeout(pendingTimer);
+              if (initialTimer) window.clearTimeout(initialTimer);
+              pendingTimer = 0;
+              initialTimer = 0;
+              try { if (observer) observer.disconnect(); } catch (error) {}
+              observer = null;
+              try {
+                if (snapshotRequestHandler) window.removeEventListener('message', snapshotRequestHandler, false);
+              } catch (error) {}
+              snapshotRequestHandler = null;
+            }
+            function cleanup(event) {
+              stopCapture();
+              if (!event || !event.persisted) {
+                window.removeEventListener('pageshow', resumeFromCache, false);
+              }
+            }
+            function resumeFromCache(event) {
+              if (!event || !event.persisted) return;
+              stopped = false;
+              lastCaptureAt = 0;
+              installSnapshotRequestBridge();
+              observeChanges();
+              captureNow(true);
+              window.addEventListener('pagehide', cleanup, { once: true });
+            }
+            window.addEventListener('pagehide', cleanup, { once: true });
+            window.addEventListener('pageshow', resumeFromCache, false);
+            captureNow(false);
+            installSnapshotRequestBridge();
+            observeChanges();
+            initialTimer = window.setTimeout(function() {
+              initialTimer = 0;
+              scheduleSnapshot(0);
+            }, 900);
           } catch (error) {}
         })();
         """
@@ -3981,6 +4397,8 @@ final class ViewController: UIViewController, WKNavigationDelegate, WKUIDelegate
           if (window.YayaNative && window.YayaNative.__iosBridgeReady) return;
           window.__yayaPendingImport = window.__yayaPendingImport || "";
           window.__yayaPendingFileImport = window.__yayaPendingFileImport || null;
+          window.__yayaPendingImportDeliveryId = window.__yayaPendingImportDeliveryId || "";
+          window.__yayaPendingFileImportDeliveryId = window.__yayaPendingFileImportDeliveryId || "";
           window.__yayaReminderPermissionStatus = window.__yayaReminderPermissionStatus || \(javaScriptStringLiteral(fallback));
           function post(type, payload) {
             try {
@@ -4011,8 +4429,12 @@ final class ViewController: UIViewController, WKNavigationDelegate, WKUIDelegate
               return post("openAcademicPortal");
             },
             startAcademicImport: function(payload) {
-              post("portalImportStatus", { message: "后台自动导入已移除，请使用网页手动导入" });
-              return false;
+              payload = payload && typeof payload === "object" ? payload : {};
+              return post("startAcademicImport", {
+                kind: String(payload.kind || "course"),
+                termLabel: String(payload.termLabel || ""),
+                termStart: String(payload.termStart || "")
+              });
             },
             openFileImport: function() {
               return post("openFileImport");
@@ -4021,6 +4443,22 @@ final class ViewController: UIViewController, WKNavigationDelegate, WKUIDelegate
               var value = String(window.__yayaPendingImport || "");
               window.__yayaPendingImport = "";
               return value;
+            },
+            ackAcademicImport: function() {
+              var deliveryId = String(window.__yayaPendingImportDeliveryId || "");
+              return deliveryId ? post("ackAcademicImport", { deliveryId: deliveryId }) : false;
+            },
+            ackNativeFileImport: function() {
+              var deliveryId = String(window.__yayaPendingFileImportDeliveryId || "");
+              return deliveryId ? post("ackNativeFileImport", { deliveryId: deliveryId }) : false;
+            },
+            nackAcademicImport: function() {
+              var deliveryId = String(window.__yayaPendingImportDeliveryId || "");
+              return deliveryId ? post("nackAcademicImport", { deliveryId: deliveryId }) : false;
+            },
+            nackNativeFileImport: function() {
+              var deliveryId = String(window.__yayaPendingFileImportDeliveryId || "");
+              return deliveryId ? post("nackNativeFileImport", { deliveryId: deliveryId }) : false;
             },
             requestNotificationPermission: function() {
               return post("requestNotificationPermission");

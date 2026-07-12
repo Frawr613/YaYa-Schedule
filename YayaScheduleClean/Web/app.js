@@ -27,7 +27,6 @@
   const ACADEMIC_YEAR_MIN = 2000;
   const ACADEMIC_YEAR_MAX = DATE_PICKER_MAX_YEAR - 1;
   const INPUT_UI_PATCH_VERSION = "20260522-template-input-ui-v1";
-  const PORTAL_OPEN_COOLDOWN_MS = 1400;
   const SCHEDULE_OVERVIEW_PAGES = ["active", "ended"];
   const TASK_OVERVIEW_PAGES = ["active", "completed"];
   const SPECIAL_OVERVIEW_PAGES = ["active", "ended"];
@@ -222,7 +221,6 @@
   let renderBusyTimer = 0;
   let lastCommandAction = "";
   let lastCommandAt = 0;
-  let lastPortalOpenAt = 0;
   let overviewPageMotion = null;
   let floatingLayerGuardActive = false;
   let scrollLockActive = false;
@@ -549,7 +547,7 @@
     window.YayaInputUiPatchVersion = INPUT_UI_PATCH_VERSION;
     window.YayaLayers?.registerModule?.("app", {
       layer: "boot",
-      dependsOn: ["app-layers", "state-persistence", "platform-bridge", "ui-modules", "theme-modules"],
+      dependsOn: ["app-layers", "state-persistence", "platform-bridge", "ui-modules", "theme-modules", "motion-system"],
       provides: ["runtime", "render", "commands", "cache", "templateApply", "themeApply"],
       handoffTo: ["boot"]
     });
@@ -3030,16 +3028,20 @@
       <section class="form-stack term-import-panel academic-import-panel">
         <section class="term-auto-card">
           <div>
-            <span>网页手动导入</span>
-            <strong>进入教务页面后采集当前页面</strong>
+            <span>iOS 交互式导入</span>
+            <strong>在教务网页完成检索，再由页内工具采集</strong>
           </div>
-          <small>登录后手动进入“我的课表”或“考试安排”，再使用网页浮窗里的导入按钮。</small>
+          <small>教务页使用独立的 iOS 浏览操作栏，可后退、前进、刷新或随时返回鸦鸦。</small>
         </section>
-        <p class="form-note term-import-note">
-          <span>课表导入：在教务网页里先检索目标学期课表，再点“导入课表”。考试导入：进入考试安排页后点“导入考试”。</span>
-        </p>
+        <ol class="academic-import-steps" aria-label="教务导入步骤">
+          <li><b>1</b><span><strong>登录门户</strong><small>完成统一身份认证</small></span></li>
+          <li><b>2</b><span><strong>进入目标页面</strong><small>课表先选学期并检索；考试先打开考试安排</small></span></li>
+          <li><b>3</b><span><strong>点击页内导入</strong><small>使用“导入课表”或“导入考试”</small></span></li>
+          <li><b>4</b><span><strong>返回鸦鸦</strong><small>已暂存内容会自动写入并显示结果</small></span></li>
+        </ol>
         <div class="prompt-actions term-import-actions">
           <button type="button" class="prompt-confirm primary" data-action="open-portal-manual">打开教务网页</button>
+          <button type="button" class="prompt-cancel" data-action="choose-file">改用文件导入</button>
         </div>
       </section>
     `;
@@ -5083,17 +5085,14 @@
   function openAcademicPortalManual(event) {
     event?.preventDefault?.();
     event?.stopPropagation?.();
-    const now = Date.now();
-    if (now - lastPortalOpenAt < PORTAL_OPEN_COOLDOWN_MS) return;
-    lastPortalOpenAt = now;
     syncPortalImportUiBridge();
-    closeModal();
     if (window.YayaPlatform?.openAcademicPortal()) {
-      state.notice = "已打开教务门户，登录后使用页面按钮导入课表或考试";
+      closeModal();
+      state.notice = "已打开教务门户；完成检索后使用页内按钮导入，顶部可随时返回鸦鸦";
       renderStatus();
       window.YayaLayers?.registerRuntime?.("portal", {
-        openedAt: lastPortalOpenAt,
-        cooldown: PORTAL_OPEN_COOLDOWN_MS,
+        openedAt: Date.now(),
+        dispatch: "native-idempotent",
         source: event?.type || "direct"
       });
       return;
@@ -5113,12 +5112,25 @@
     if (!raw) return;
     try {
       const parsed = JSON.parse(raw);
-      const imports = Array.isArray(parsed) ? parsed : [parsed];
-      imports.filter(Boolean).forEach((payload) => applyAcademicImport(payload));
+      const imports = flattenAcademicImports(parsed);
+      if (!imports.length) throw new Error("教务回传为空");
+      imports.forEach((payload) => applyAcademicImport(payload));
+      window.YayaPlatform?.ackAcademicImport?.();
     } catch (error) {
+      window.__yayaPendingImport = raw;
       state.notice = "教务导入失败";
       renderAll();
+      window.YayaPlatform?.nackAcademicImport?.();
     }
+  }
+
+  function flattenAcademicImports(value, output = []) {
+    if (Array.isArray(value)) {
+      value.forEach((item) => flattenAcademicImports(item, output));
+    } else if (value && typeof value === "object") {
+      output.push(value);
+    }
+    return output;
   }
 
   function hasNativeImportBridge() {
@@ -5167,12 +5179,15 @@
   async function handleNativeFileImportReady(event) {
     const payload = event?.detail || window.__yayaPendingFileImport || {};
     window.__yayaPendingFileImport = null;
+    const acknowledge = () => window.YayaPlatform?.ackNativeFileImport?.();
+    const reject = () => window.YayaPlatform?.nackNativeFileImport?.();
     if (payload.cancelled) {
       applyNoticeMessage("native-file-import-cancelled", "", {
         immediate: true,
         modal: false,
         renderAll: true
       });
+      acknowledge();
       return;
     }
     if (payload.error) {
@@ -5180,15 +5195,23 @@
         immediate: true,
         renderAll: true
       });
+      acknowledge();
       return;
     }
     try {
       activateRenderBusy(820);
       const text = decodeFile(base64ToArrayBuffer(String(payload.base64 || "")));
       handleImportedFileText(text, String(payload.name || "iOS 文件导入"));
+      acknowledge();
     } catch (error) {
       state.notice = nativeFileImportFailureMessage(error, String(payload.name || ""));
       renderAll();
+      if (isHandledNativeFileImportError(error, String(payload.name || ""))) {
+        acknowledge();
+      } else {
+        window.__yayaPendingFileImport = payload;
+        reject();
+      }
     }
   }
 
@@ -5215,13 +5238,13 @@
       if (!exams.length) {
         state.notice = "未识别到考试安排，请打开考试安排页面后再导入";
         renderAll();
-        return;
+        return false;
       }
       state.examSchedules = exams;
       const message = `考试导入成功：${exams.length} 项，可刷新查看`;
       commit(message, { immediate: true });
       showImportSuccessToast(message);
-      return;
+      return true;
     }
     const sourceName = payload.title || "教务系统同步";
     const normalizedImport = normalizeImportFileText(`${html}\n${text}`, sourceName);
@@ -5235,7 +5258,7 @@
       const lengthHint = `文本 ${String(text || "").length} / HTML ${String(html || "").length}`;
       state.notice = `未识别到课程，请确认已打开“我的课表”并检索完成（已抓取 ${lengthHint}）`;
       renderAll();
-      return;
+      return false;
     }
     if (payload.confirmedTerm) {
       const payloadLabel = normalizeText(payload.termLabel);
@@ -5247,7 +5270,7 @@
         : (labelInfo?.startDate || state.termStart || DEFAULT_TERM_START);
       const confirmedInfo = labelInfo || emptyTermInfo();
       commitImportedTerm(rows, sourceName, { ...confirmedInfo, label, startDate: termStart, termStart, detected: false });
-      return;
+      return true;
     }
     pendingImport = {
       rows,
@@ -5255,6 +5278,7 @@
       rawText: `${payload.title || ""}\n${text}\n${html}`
     };
     openModal("term-import");
+    return true;
   }
 
   function normalizeAcademicImportKind(value) {
@@ -5305,6 +5329,13 @@
       return "文件导入失败：没有识别到课程，请确认文件来自“我的课表”页面，且包含课程、周次、星期和节次";
     }
     return "文件导入失败：当前支持网页型 .xls、HTML、CSV、TSV 或 TXT";
+  }
+
+  function isHandledNativeFileImportError(error, sourceName = "") {
+    const name = String(sourceName || "").toLowerCase();
+    const message = String(error?.message || error || "");
+    return /^(?:empty-file|binary-xls|xlsx|未识别到课程)$/.test(message)
+      || /\.(?:xlsx|xlsm)$/i.test(name);
   }
 
   function confirmTermImport(form) {

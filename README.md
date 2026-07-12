@@ -10,16 +10,23 @@
 - iOS 平台桥：`YayaNative`
   - `savePortalAccount`
   - `openAcademicPortal`
+  - `startAcademicImport`
+  - `openFileImport`
   - `takeImportedPage`
+  - `ackAcademicImport`
+  - `ackNativeFileImport`
   - `getReminderPermissionStatus`
   - `requestReminderPermissions`
   - `requestNotificationPermission`
   - `scheduleReminderNotifications`
   - `scheduleDdlNotifications`（兼容旧入口）
   - `updateHomeWidget`
-- 教务导入页浮层按钮：导入课表、导入考试、返回鸦鸦；浮层从 Web 主题桥读取当前主题、模板和内置输入控件令牌，保持与主界面一致
+- 教务网页使用独立 iOS 原生操作栏：返回鸦鸦、后退、前进、刷新始终可达；本地日程页隐藏操作栏并恢复本地手势模式
+- 教务导入页浮层按钮：导入课表、导入考试、返回鸦鸦；手机默认面板收窄，采集期间按钮锁定，避免重复提交
 - 教务导入页强制在当前 WebView 内跳转，避免门户/教务系统开出第二层网页；自动登录会跟随门户跳转和 iframe 登录框重试
-- 课表导入：分页采集后用主题同步的视窗内确认控件手动选择开学日期、学年和学期，再写入本地课表库
+- 课表/考试导入：依次尝试当前结构、教务资源载荷、完整页面和跨域 frame 快照；监听异步 DOM 更新，并在每次门户会话清理旧快照
+- 课表导入：分页采集后用主题同步的视窗内确认控件手动选择开学日期、学年和学期；返回鸦鸦后自动回传并写入本地课表库
+- 教务与文件回传在 Web 端确认收到后才从 Swift 在途队列移除；WebView 重载时会重新投递，连续文件会逐项继续
 - 通知：DDL/日程提醒统一调度，新增/修改后会重新挂载完整提醒队列，最多保留最近 64 条待触发提醒，并请求/使用系统默认提示音
 - 特殊变更：移动/取消拆成浮窗标题下方分页 chip，切换复用概览页平滑翻页，卡片操作通过滑动露出
 - 小组件：最近 DDL + 最近课程/日程，读取 App Group 本地缓存，配色跟随当前主题/自定义主题变化，进行中日程显示进度
