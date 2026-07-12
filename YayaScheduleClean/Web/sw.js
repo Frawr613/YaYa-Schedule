@@ -1,4 +1,4 @@
-const CACHE_NAME = "yaya-schedule-v116";
+const CACHE_NAME = "yaya-schedule-v117";
 const ASSETS = [
   "./",
   "./index.html",

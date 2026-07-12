@@ -33,7 +33,7 @@
     needsAction: false
   });
 
-  const capabilities = ["savePortalAccount", "setLauncherIcon", "configurePortalUi", "openAcademicPortal", "startAcademicImport", "openFileImport", "takeImportedPage", "ackAcademicImport", "ackNativeFileImport", "nackAcademicImport", "nackNativeFileImport", "showToast", "getReminderPermissionStatus", "requestReminderPermissions", "requestNotificationPermission", "requestBackgroundRunPermission", "scheduleReminderNotifications", "scheduleDdlNotifications"];
+  const capabilities = ["setLauncherIcon", "openAcademicPortal", "openFileImport", "ackNativeFileImport", "nackNativeFileImport", "showToast", "getReminderPermissionStatus", "requestReminderPermissions", "requestNotificationPermission", "requestBackgroundRunPermission", "scheduleReminderNotifications", "scheduleDdlNotifications"];
 
   const platformApi = {
     layer: "platform",
@@ -41,44 +41,22 @@
     isNative() {
       return Boolean(global.YayaNative);
     },
-    savePortalAccount(username, password) {
-      return Boolean(nativeCall("savePortalAccount", [username, password], false));
-    },
     setLauncherIcon(iconId) {
       if (!hasNativeMethod("setLauncherIcon")) return false;
       nativeCall("setLauncherIcon", [iconId], false);
-      return true;
-    },
-    configurePortalUi(config) {
-      if (!hasNativeMethod("configurePortalUi")) return false;
-      const payload = typeof config === "string" ? config : JSON.stringify(config || {});
-      nativeCall("configurePortalUi", [payload], false);
       return true;
     },
     openAcademicPortal() {
       if (!hasNativeMethod("openAcademicPortal")) return false;
       return Boolean(nativeCall("openAcademicPortal", [], false));
     },
-    startAcademicImport(payload) {
-      if (!hasNativeMethod("startAcademicImport")) return false;
-      return Boolean(nativeCall("startAcademicImport", [payload || {}], false));
-    },
     openFileImport() {
       if (!hasNativeMethod("openFileImport")) return false;
       nativeCall("openFileImport", [], false);
       return true;
     },
-    takeImportedPage() {
-      return nativeCall("takeImportedPage", [], "");
-    },
-    ackAcademicImport() {
-      return Boolean(nativeCall("ackAcademicImport", [], false));
-    },
     ackNativeFileImport() {
       return Boolean(nativeCall("ackNativeFileImport", [], false));
-    },
-    nackAcademicImport() {
-      return Boolean(nativeCall("nackAcademicImport", [], false));
     },
     nackNativeFileImport() {
       return Boolean(nativeCall("nackNativeFileImport", [], false));
@@ -127,6 +105,6 @@
   global.YayaLayers?.registerRuntime?.("platform", {
     native: Boolean(global.YayaNative),
     capabilities: global.YayaPlatform.capabilities,
-    portalDispatch: "native-result"
+    portalDispatch: "system-browser-result"
   });
 })(window);

@@ -35,6 +35,7 @@ jobs:
           node scripts/validate-ios-runtime.mjs
           node scripts/test-state-persistence.mjs
           node scripts/test-motion-contracts.mjs
+          node scripts/test-bnu-course-export.mjs
           grep -Eq "cache-v[0-9]+" YayaScheduleClean/Web/app.js
           grep -Eq "yaya-schedule-v[0-9]+" YayaScheduleClean/Web/sw.js
 

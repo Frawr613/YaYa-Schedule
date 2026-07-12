@@ -8,10 +8,9 @@
   const STORAGE_KEY = "yaya-schedule-rewrite-v2";
   const CACHE_KEY = "yaya-schedule-rewrite-cache-v2";
   const OLD_STORAGE_KEY = "yaya-schedule-clean-state-v1";
-  const ACCOUNT_USERNAME_KEY = "yaya-schedule-portal-username-v2";
-  const GUIDE_ACK_KEY = "yaya-schedule-guide-ack-v2";
-  const CURRENT_SCHEMA_VERSION = 3;
-  const CACHE_RUNTIME_VERSION = "20260528-cache-v113";
+  const GUIDE_ACK_KEY = "yaya-schedule-guide-ack-v3";
+  const CURRENT_SCHEMA_VERSION = 4;
+  const CACHE_RUNTIME_VERSION = "20260713-cache-v114";
   const DEFAULT_TERM_START = "2026-03-02";
   const LEGACY_SPRING_TERM_START = "2026-02-23";
   const MAX_WEEK = 28;
@@ -248,12 +247,10 @@
   let lastNativeWidgetAt = 0;
   let foregroundResumeTimer = 0;
   let lastForegroundResumeAt = 0;
-  let nativeImportPullTimers = [];
   let lastReminderPermissionUiSignature = "";
   let lastReminderPermissionUiAt = 0;
   let lastResolvedThemeSignature = "";
   let lastResolvedThemeVars = null;
-  let lastPortalImportUiSignature = "";
   let lastAppliedThemeSignature = "";
   let lastAppliedTemplateSignature = "";
   let lastUiAssemblySignature = "";
@@ -291,7 +288,7 @@
   const STATE_PERSISTENCE = window.YayaStatePersistence?.create({
     storage: localStorage,
     key: STORAGE_KEY,
-    serializeState,
+    serializeState: serializableState,
     schedule: (callback, delay) => window.setTimeout(callback, delay),
     cancelSchedule: (timer) => window.clearTimeout(timer),
     delay: 120
@@ -325,7 +322,7 @@
     const courseCount = appCache.courseCount || state.terms.reduce((total, term) => total + (Array.isArray(term.courses) ? term.courses.length : 0), 0);
     window.YayaLayers.registerRuntime("source", {
       stage,
-      importers: ["教务", "文件", "备份"],
+      importers: ["浏览器导出文件", "文件", "备份"],
       sourceName: state.sourceName || "未导入",
       pendingImport: Boolean(pendingImport),
       termDetection: "scored-candidates"
@@ -408,7 +405,6 @@
       inputPopup: ui.inputUi?.popup || ui.interaction?.inputUi?.popup || DEFAULT_INPUT_UI.popup,
       builtInInputPatch: INPUT_UI_PATCH_VERSION,
       optionPickerLayer: Boolean(optionPickerSource),
-      portalTermOverlay: true,
       locked: document.body?.classList?.contains("is-interaction-locked") || false
     });
     window.YayaLayers.registerRuntime("theme", {
@@ -429,7 +425,7 @@
     window.YayaLayers.registerRuntime("platform", {
       native: Boolean(window.YayaPlatform?.isNative?.()),
       capabilities: window.YayaPlatform?.capabilities || [],
-      portalUiBridge: Boolean(window.YayaPlatform?.configurePortalUi),
+      browserFileImport: Boolean(window.YayaPlatform?.openAcademicPortal && window.YayaPlatform?.openFileImport),
       widgetThemeSync: true
     });
     const closure = window.YayaLayers.validateClosure?.();
@@ -506,7 +502,6 @@
       themeAccent: "",
       themeVars: {},
       appIcon: "cartoon",
-      accountUsername: "",
       ddlDoneFilterQuery: "",
       ddlDoneFilterStart: "",
       ddlDoneFilterStartTime: "",
@@ -562,10 +557,7 @@
     maybeShowFirstOpenGuide();
     syncNativeNotifications({ requestPermission: false, force: true, retry: false, reason: "init" });
     updateNativeWidget();
-    scheduleNativeImportPull();
-    window.addEventListener("yaya-native-import-ready", scheduleNativeImportPull);
     window.addEventListener("yaya-native-file-import-ready", handleNativeFileImportReady);
-    window.addEventListener("yaya-portal-import-status", handlePortalImportStatus);
     if (window.__yayaPendingFileImport) {
       window.setTimeout(() => handleNativeFileImportReady({ detail: window.__yayaPendingFileImport }), 80);
     }
@@ -576,7 +568,6 @@
       if (!document.hidden) {
         scheduleForegroundResumeSync("visible");
       } else {
-        clearNativeImportPullTimers();
         if (foregroundResumeTimer) {
           window.clearTimeout(foregroundResumeTimer);
           foregroundResumeTimer = 0;
@@ -629,6 +620,10 @@
     const legacySpringStartStored = rawForMigration.termStart === LEGACY_SPRING_TERM_START
       || (Array.isArray(rawForMigration.terms) && rawForMigration.terms.some((term) => term?.termStart === LEGACY_SPRING_TERM_START));
     const next = stored ? normalizeStoredState(stored) : migrateOldState(old);
+    const hadLegacyPortalAccount = localStorage.getItem("yaya-schedule-portal-username-v2") !== null
+      || Object.prototype.hasOwnProperty.call(next, "accountUsername");
+    localStorage.removeItem("yaya-schedule-portal-username-v2");
+    delete next.accountUsername;
     const storedVersion = Number(next.version || 0);
     state = { ...defaultState(), ...next };
     if (storedVersion < CURRENT_SCHEMA_VERSION) {
@@ -636,7 +631,6 @@
       if (!next.theme || state.theme === "customMono") state.theme = "coolGlass";
       state.version = CURRENT_SCHEMA_VERSION;
     }
-    state.accountUsername = localStorage.getItem(ACCOUNT_USERNAME_KEY) || state.accountUsername || "";
     state.uiTemplate = normalizeTemplateId(state.uiTemplate);
     delete state.moduleOrder;
     delete state.moduleVisibility;
@@ -662,7 +656,7 @@
     const restoredFocusDate = state.focusDate;
     if (!validDate(state.focusDate)) state.focusDate = todayString();
     const currentDateChanged = syncFocusToToday("startup");
-    if (legacySpringStartStored || currentDateChanged || restoredFocusDate !== state.focusDate) persist({ immediate: true });
+    if (hadLegacyPortalAccount || legacySpringStartStored || currentDateChanged || restoredFocusDate !== state.focusDate) persist({ immediate: true });
     state.courseOverviewPage = normalizeCourseOverviewPage(state.courseOverviewPage);
     state.examOverviewPage = normalizeExamOverviewPage(state.examOverviewPage);
     window.YayaLayers?.registerRuntime?.("cache", {
@@ -675,7 +669,6 @@
   }
 
   function handlePageHide() {
-    clearNativeImportPullTimers();
     flushPersist();
   }
 
@@ -797,7 +790,6 @@
       themeAccent: state.themeAccent,
       themeVars: state.themeVars,
       appIcon: state.appIcon,
-      accountUsername: state.accountUsername,
       ddlDoneFilterQuery: state.ddlDoneFilterQuery,
       ddlDoneFilterStart: state.ddlDoneFilterStart,
       ddlDoneFilterStartTime: state.ddlDoneFilterStartTime,
@@ -1553,7 +1545,6 @@
 
   function modalContent(name) {
     if (name === "settings") return renderSettingsModal();
-    if (name === "account") return renderAccountModal();
     if (name === "theme") return renderThemeModal();
     if (name === "custom-theme") return renderCustomThemeModal();
     if (name === "icon") return renderIconModal();
@@ -1597,31 +1588,12 @@
       ${modalHead("设置")}
       ${renderReminderPermissionPanel("settings")}
       <div class="setting-grid">
-        <button type="button" class="setting-action" data-action="open-account">账户</button>
         <button type="button" class="setting-action" data-action="open-portal">教务导入</button>
         <button type="button" class="setting-action" data-action="choose-file">文件导入</button>
         <button type="button" class="setting-action" data-action="open-theme">主题配色</button>
         <button type="button" class="setting-action" data-action="open-icon">图标</button>
         <button type="button" class="setting-action" data-action="open-guide">提示说明</button>
       </div>
-    `;
-  }
-
-  function renderAccountModal() {
-    return `
-      ${modalHead("账户", "open-settings")}
-      <form id="accountForm" class="form-stack">
-        <label>
-          <span>用户</span>
-          <input name="username" type="text" autocomplete="username" value="${escapeAttr(state.accountUsername)}" placeholder="校园网账号" />
-        </label>
-        <label>
-          <span>密码</span>
-          <input name="password" type="password" autocomplete="current-password" placeholder="校园网密码" />
-        </label>
-        <p class="form-note">手机 App 内会把账号交给原生层保存，用于门户自动填充；网页预览不会保存密码。</p>
-        <button type="submit" class="primary">保存账户</button>
-      </form>
     `;
   }
 
@@ -2045,14 +2017,14 @@
   function renderGuideModal() {
     const firstOpen = state.modalData?.firstOpen === true;
     return `
-      ${modalHead(firstOpen ? "提示" : "提示说明", firstOpen ? "close-modal" : "open-settings")}
+      ${modalHead(firstOpen ? "课表导入公告" : "提示说明", firstOpen ? "close-modal" : "open-settings")}
       <div class="guide-list">
-        <p>首次使用前请先确认基础提示；之后可以在设置中查看提示。</p>
+        <p>课表导入方式已更新：改为系统浏览器原生导出文件，避免网页脚本冲突。确认后仍可在设置中查看本说明。</p>
         <p>首页读取本地缓存，只在保存、导入、切换日期时局部更新。</p>
-        <p>教务导入需要进入信息门户的网页端。打开门户后，依次进入“办事大厅 - 教学管理 - 教务管理系统”。</p>
-        <p>课表导入请在“网上选课 - 我的课表”界面先检索对应学期课表，再使用教务页内的“导入课表”；考试页使用“导入考试”。若电脑端页面缩放后不易显示完整，导入会优先读取页面表格结构和网页导出文件，不依赖当前可见区域。</p>
-        <p>课表采集后，请在确认学期窗中用内置日期控件和学期控件手动选择开学日期、学年和学期。</p>
-        <p>确认学期窗使用独立控件，不嵌入教务网页。确认后点“返回鸦鸦”写入本地课表库；同一学期会更新课表，不覆盖手动日程、DDL 和备注。</p>
+        <p>鸦鸦不会保存教务账号或密码，也不会向教务网页注入登录、抓取或操作脚本。登录与选课操作全部在系统浏览器中完成。</p>
+        <p>课表导入流程：打开系统浏览器，进入信息门户的“教学安排 - 我的课表”；如果当前门户显示“网上选课”，也可以从“网上选课 - 我的课表”进入。</p>
+        <p>在“我的课表”中选择对应学期并点“检索”，确认结果正确后，使用网页自己的导出功能下载“学生选课课程表.xls”。</p>
+        <p>导出完成后回到鸦鸦，选择刚下载的文件；也可以在系统文件界面中用“打开方式/分享”交给鸦鸦。解析后请确认开学日期、学年和学期，同一学期会更新课表，不覆盖手动日程、DDL 和备注。</p>
         <p>DDL 是独立截止事项；任务概览用于记录可完成的普通任务，可选日期、时间和提醒。日程可以勾选“同步到 DDL”，完成 DDL 不会删除原日程。</p>
         <p>特殊变更只处理移动和取消。备注说明请从日程详情里的普通备注入口管理。</p>
         <p>主题编辑先保存再应用。保存新主题后请等待几秒，让本地缓存和页面渲染完成；列表和日期面板会优先读取本地缓存，减少实时渲染造成的卡顿。</p>
@@ -3028,20 +3000,21 @@
       <section class="form-stack term-import-panel academic-import-panel">
         <section class="term-auto-card">
           <div>
-            <span>iOS 交互式导入</span>
-            <strong>在教务网页完成检索，再由页内工具采集</strong>
+            <span>系统浏览器导出</span>
+            <strong>按网页原有流程导出课表文件</strong>
           </div>
-          <small>教务页使用独立的 iOS 浏览操作栏，可后退、前进、刷新或随时返回鸦鸦。</small>
+          <small>鸦鸦不保存教务账户，也不向网页注入脚本；登录、检索和导出都在系统浏览器中完成。</small>
         </section>
         <ol class="academic-import-steps" aria-label="教务导入步骤">
-          <li><b>1</b><span><strong>登录门户</strong><small>完成统一身份认证</small></span></li>
-          <li><b>2</b><span><strong>进入目标页面</strong><small>课表先选学期并检索；考试先打开考试安排</small></span></li>
-          <li><b>3</b><span><strong>点击页内导入</strong><small>使用“导入课表”或“导入考试”</small></span></li>
-          <li><b>4</b><span><strong>返回鸦鸦</strong><small>已暂存内容会自动写入并显示结果</small></span></li>
+          <li><b>1</b><span><strong>打开系统浏览器</strong><small>登录信息门户并进入教务页面</small></span></li>
+          <li><b>2</b><span><strong>进入“我的课表”</strong><small>优先走“教学安排”，也兼容“网上选课”入口</small></span></li>
+          <li><b>3</b><span><strong>选择学期并检索</strong><small>确认页面显示的是目标学期课表</small></span></li>
+          <li><b>4</b><span><strong>导出课表文件</strong><small>下载“学生选课课程表.xls”</small></span></li>
+          <li><b>5</b><span><strong>回到鸦鸦导入</strong><small>选择刚下载的文件，或用系统“打开方式/分享”交给鸦鸦</small></span></li>
         </ol>
         <div class="prompt-actions term-import-actions">
-          <button type="button" class="prompt-confirm primary" data-action="open-portal-manual">打开教务网页</button>
-          <button type="button" class="prompt-cancel" data-action="choose-file">改用文件导入</button>
+          <button type="button" class="prompt-confirm primary" data-action="open-portal-browser">打开系统浏览器</button>
+          <button type="button" class="prompt-cancel" data-action="choose-file">选择课表文件</button>
         </div>
       </section>
     `;
@@ -3589,13 +3562,12 @@
     }
     if (action === "jump-today") goToday();
     if (action === "open-settings") openModal("settings");
-    if (action === "open-account") openModal("account");
     if (action === "open-theme") openModal("theme");
     if (action === "open-custom-theme") openModal("custom-theme");
     if (action === "open-icon") openModal("icon");
     if (action === "open-guide") openModal("guide");
     if (action === "open-portal") openAcademicPortal(event);
-    if (action === "open-portal-manual") openAcademicPortalManual(event);
+    if (action === "open-portal-browser") openAcademicPortalInBrowser(event);
     if (action === "request-reminder-permission") requestReminderPermission();
     if (action === "choose-file") {
       if (!openNativeFileImport()) els.fileInput.click();
@@ -3782,12 +3754,9 @@
         || (event.target.name === "reminders" && event.target.checked);
       if (asksNotification) requestReminderPermission({ interactive: false, silent: true });
     }
-    const termSelectionForm = event.target.closest?.("#termImportForm, #academicImportForm");
+    const termSelectionForm = event.target.closest?.("#termImportForm");
     if (termSelectionForm && (event.target.name === "termYear" || event.target.name === "termKind")) {
       syncTermStartFromSelection(termSelectionForm);
-    }
-    if (termSelectionForm?.id === "academicImportForm" && event.target.name === "academicImportKind") {
-      syncAcademicImportMode(termSelectionForm);
     }
     if (event.target.closest?.("#recurringForm") && ["weeks", "dayIndexes", "startDate", "endDate"].includes(event.target.name)) {
       syncRecurringWeekLink(event.target, event.target.name);
@@ -4723,7 +4692,6 @@
     const form = event.target;
     if (!form.id) return;
     event.preventDefault();
-    if (form.id === "accountForm") saveAccount(form);
     if (form.id === "themeForm") saveTheme(form);
     if (form.id === "customThemeForm") saveCustomTheme(form);
     if (form.id === "iconForm") saveIcon(form);
@@ -4735,21 +4703,6 @@
     if (form.id === "noteForm") saveNote(form);
     if (form.id === "noteEditForm") saveEditedNote(form);
     if (form.id === "termImportForm") confirmTermImport(form);
-    if (form.id === "academicImportForm") startAcademicImport(form);
-  }
-
-  function syncAcademicImportMode(form) {
-    if (!form) return;
-    const kind = normalizeAcademicImportKind(form.elements?.academicImportKind?.value) || "course";
-    const isExam = kind === "exam";
-    form.dataset.importKind = isExam ? "exam" : "course";
-    const courseFields = form.querySelector("[data-course-import-fields]");
-    if (courseFields) courseFields.hidden = isExam;
-    ["termStart", "termYear", "termKind"].forEach((name) => {
-      const control = form.elements?.[name];
-      if (!control) return;
-      control.disabled = isExam;
-    });
   }
 
   function openModal(name, data = {}) {
@@ -4775,17 +4728,6 @@
     state.modalLayer = 0;
     renderModal();
     return true;
-  }
-
-  function saveAccount(form) {
-    const data = new FormData(form);
-    const username = normalizeText(data.get("username"));
-    const password = String(data.get("password") || "");
-    state.accountUsername = username;
-    localStorage.setItem(ACCOUNT_USERNAME_KEY, username);
-    const saved = window.YayaPlatform?.savePortalAccount(username, password) || false;
-    commit(saved ? "账户已保存，门户导入会自动填充" : "已保存账号名；当前环境不支持保存密码");
-    openModal("settings");
   }
 
   function saveTheme(form) {
@@ -5082,85 +5024,22 @@
     openModal("academic-import");
   }
 
-  function openAcademicPortalManual(event) {
+  function openAcademicPortalInBrowser(event) {
     event?.preventDefault?.();
     event?.stopPropagation?.();
-    syncPortalImportUiBridge();
     if (window.YayaPlatform?.openAcademicPortal()) {
       closeModal();
-      state.notice = "已打开教务门户；完成检索后使用页内按钮导入，顶部可随时返回鸦鸦";
+      state.notice = "已打开系统浏览器；请从“教学安排/网上选课 - 我的课表”检索并导出“学生选课课程表.xls”，再回鸦鸦选择文件";
       renderStatus();
       window.YayaLayers?.registerRuntime?.("portal", {
         openedAt: Date.now(),
-        dispatch: "native-idempotent",
+        dispatch: "system-browser",
         source: event?.type || "direct"
       });
       return;
     }
-    state.notice = "当前是网页预览环境，无法自动抓取门户；请在手机 App 内使用教务导入，或先用文件导入";
+    state.notice = "当前预览环境无法打开系统浏览器，请直接选择已导出的课表文件";
     renderStatus();
-  }
-
-  function startAcademicImport(form) {
-    state.notice = "已切换为网页手动导入，请在教务网页中打开目标页面后采集";
-    renderStatus();
-    openAcademicPortalManual();
-  }
-
-  function pullNativeImport() {
-    const raw = window.YayaPlatform?.takeImportedPage();
-    if (!raw) return;
-    try {
-      const parsed = JSON.parse(raw);
-      const imports = flattenAcademicImports(parsed);
-      if (!imports.length) throw new Error("教务回传为空");
-      imports.forEach((payload) => applyAcademicImport(payload));
-      window.YayaPlatform?.ackAcademicImport?.();
-    } catch (error) {
-      window.__yayaPendingImport = raw;
-      state.notice = "教务导入失败";
-      renderAll();
-      window.YayaPlatform?.nackAcademicImport?.();
-    }
-  }
-
-  function flattenAcademicImports(value, output = []) {
-    if (Array.isArray(value)) {
-      value.forEach((item) => flattenAcademicImports(item, output));
-    } else if (value && typeof value === "object") {
-      output.push(value);
-    }
-    return output;
-  }
-
-  function hasNativeImportBridge() {
-    return Boolean(window.YayaPlatform?.isNative?.() && typeof window.YayaPlatform.takeImportedPage === "function");
-  }
-
-  function clearNativeImportPullTimers() {
-    nativeImportPullTimers.forEach((timer) => window.clearTimeout(timer));
-    nativeImportPullTimers = [];
-  }
-
-  function scheduleNativeImportPull() {
-    if (!hasNativeImportBridge()) return;
-    pullNativeImport();
-    clearNativeImportPullTimers();
-    nativeImportPullTimers = [180, 640, 1400, 2800, 5200, 9000, 14000, 21000].map((delay) => {
-      const timer = window.setTimeout(() => {
-        nativeImportPullTimers = nativeImportPullTimers.filter((item) => item !== timer);
-        pullNativeImport();
-      }, delay);
-      return timer;
-    });
-  }
-
-  function handlePortalImportStatus(event) {
-    const message = normalizeText(event?.detail?.message || "");
-    if (!message) return;
-    state.notice = message;
-    renderStatus();
-    if (/已抓取|已暂存|完成|写入/.test(message)) scheduleNativeImportPull();
   }
 
   function openNativeFileImport() {
@@ -5228,65 +5107,6 @@
     return bytes;
   }
 
-  function applyAcademicImport(payload) {
-    activateRenderBusy(820);
-    const html = payload.html || "";
-    const text = payload.text || "";
-    const importKind = normalizeAcademicImportKind(payload.kind);
-    if (importKind === "exam") {
-      const exams = parseExamSchedulesFromHtml(html, text);
-      if (!exams.length) {
-        state.notice = "未识别到考试安排，请打开考试安排页面后再导入";
-        renderAll();
-        return false;
-      }
-      state.examSchedules = exams;
-      const message = `考试导入成功：${exams.length} 项，可刷新查看`;
-      commit(message, { immediate: true });
-      showImportSuccessToast(message);
-      return true;
-    }
-    const sourceName = payload.title || "教务系统同步";
-    const normalizedImport = normalizeImportFileText(`${html}\n${text}`, sourceName);
-    const combinedText = `${htmlToPlainText(normalizedImport)}\n${text}\n${htmlToPlainText(html)}`;
-    let rows = parseHtmlSchedule(normalizedImport);
-    if (!rows.length) rows = parseHtmlSchedule(html);
-    if (!rows.length) rows = parseHtmlSchedule(text);
-    if (!rows.length) rows = parseDelimitedSchedule(combinedText);
-    if (!rows.length) rows = parseLooseScheduleText(combinedText);
-    if (!rows.length) {
-      const lengthHint = `文本 ${String(text || "").length} / HTML ${String(html || "").length}`;
-      state.notice = `未识别到课程，请确认已打开“我的课表”并检索完成（已抓取 ${lengthHint}）`;
-      renderAll();
-      return false;
-    }
-    if (payload.confirmedTerm) {
-      const payloadLabel = normalizeText(payload.termLabel);
-      const placeholderLabel = payloadLabel === "新课表" || payloadLabel === "未识别学期";
-      const label = payloadLabel && !placeholderLabel ? payloadLabel : sourceName || "课表";
-      const labelInfo = parseImportedTermText(label);
-      const termStart = validDate(payload.termStart)
-        ? String(payload.termStart)
-        : (labelInfo?.startDate || state.termStart || DEFAULT_TERM_START);
-      const confirmedInfo = labelInfo || emptyTermInfo();
-      commitImportedTerm(rows, sourceName, { ...confirmedInfo, label, startDate: termStart, termStart, detected: false });
-      return true;
-    }
-    pendingImport = {
-      rows,
-      sourceName,
-      rawText: `${payload.title || ""}\n${text}\n${html}`
-    };
-    openModal("term-import");
-    return true;
-  }
-
-  function normalizeAcademicImportKind(value) {
-    const kind = String(value || "").toLowerCase();
-    if (kind === "exam" || kind === "exams") return "exam";
-    return "course";
-  }
-
   function showImportSuccessToast(message) {
     window.YayaPlatform?.showToast?.(message);
   }
@@ -5320,13 +5140,13 @@
     const name = String(sourceName || "").toLowerCase();
     const message = String(error?.message || error || "");
     if (message.includes("xlsx") || /\.(xlsx|xlsm)$/i.test(name)) {
-      return "文件导入失败：iOS 端当前请导入网页型 .xls、HTML、CSV、TSV 或 TXT；xlsx/xlsm 请先在教务网页导出为网页型课表或直接使用教务导入按钮";
+      return "文件导入失败：当前暂不支持 xlsx/xlsm；请在系统浏览器的“教学安排/网上选课 - 我的课表”中直接导出“学生选课课程表.xls”，或改用 HTML、CSV、TSV、TXT";
     }
     if (message.includes("binary-xls")) {
-      return "文件导入失败：这是二进制 Excel 文件，请在教务网页选择网页型 .xls/CSV 导出，或打开课表页后使用教务导入按钮";
+      return "文件导入失败：这是当前版本尚不能解析的二进制 Excel 文件；请从网页原生导出“学生选课课程表.xls”，或改用网页型 .xls、HTML、CSV";
     }
     if (message.includes("未识别到课程")) {
-      return "文件导入失败：没有识别到课程，请确认文件来自“我的课表”页面，且包含课程、周次、星期和节次";
+      return "文件导入失败：没有识别到课程，请确认文件来自“教学安排/网上选课 - 我的课表”，已选择学期并检索，且文件包含课程、周次、星期和节次";
     }
     return "文件导入失败：当前支持网页型 .xls、HTML、CSV、TSV 或 TXT";
   }
@@ -5401,9 +5221,12 @@
     const value = String(text || "");
     const chinese = (value.match(/[\u4e00-\u9fff]/g) || []).length;
     const keywords = (value.match(/课程|课表|周次|星期|节次|上课|任课|教师|地点|<html|<table|Workbook|Worksheet/gi) || []).length;
+    const htmlStructure = (value.match(/<!doctype\s+html|<\/?html\b|<\/?table\b|<\/?tr\b|<\/?t[dh]\b/gi) || []).length;
     const bad = (value.match(/\ufffd/g) || []).length;
     const controls = (value.match(/[\u0000-\u0008\u000b\u000c\u000e-\u001f]/g) || []).length;
-    return keywords * 80 + chinese * 2 - bad * 14 - controls * 8;
+    // Wrong UTF-16 guesses can turn arbitrary GBK bytes into thousands of CJK code points.
+    // Cap that weak signal and strongly prefer the real HTML/table structure exported by BNU.
+    return htmlStructure * 320 + keywords * 120 + Math.min(chinese, 600) * 2 - bad * 18 - controls * 12;
   }
 
   function normalizeImportFileText(text, sourceName = "") {
@@ -7210,62 +7033,6 @@
       inputUiThemeSync: true,
       moduleSlots: ["course", "custom", "recurring", "special", "exam"]
     });
-    syncPortalImportUiBridge();
-  }
-
-  function portalImportUiConfig() {
-    const vars = resolvedThemeVars();
-    const themeId = normalizeThemeId(state.theme);
-    const inputUi = templateInputUi();
-    return {
-      themeId,
-      templateId: normalizeTemplateId(state.uiTemplate),
-      inputUi: inputUi.variant || "originalGlass",
-      density: inputUi.density || "airy",
-      shape: inputUi.shape || "roundedGlass",
-      accent: vars.accent,
-      warm: vars.warm,
-      bg: vars.bg,
-      ink: vars.ink,
-      muted: vars.muted,
-      panel: vars.panel,
-      card: vars.card,
-      radius: vars.radius,
-      blur: vars.blur,
-      glassAlpha: vars.glassAlpha,
-      shadowAlpha: vars.shadowAlpha
-    };
-  }
-
-  function syncPortalImportUiBridge() {
-    const config = portalImportUiConfig();
-    const signature = JSON.stringify(config);
-    const skipped = signature === lastPortalImportUiSignature;
-    const bridge = window.YayaPlatform;
-    const hasPortalBridge = Boolean(bridge?.configurePortalUi);
-    if (!skipped && hasPortalBridge) {
-      const ok = bridge.configurePortalUi(config) !== false;
-      if (ok) lastPortalImportUiSignature = signature;
-    }
-    window.YayaLayers?.registerRuntime?.("platform", {
-      portalUiBridge: hasPortalBridge,
-      portalTheme: config.themeId,
-      portalTemplate: config.templateId,
-      portalInputUi: config.inputUi,
-      portalUiBridgeSkipped: hasPortalBridge && skipped
-    });
-    window.YayaLayers?.registerRuntime?.("interaction", {
-      portalTermOverlay: true,
-      portalOverlayScope: "viewport",
-      portalOverlayThemeSync: true
-    });
-    window.YayaLayers?.registerRuntime?.("template", {
-      portalImportBridge: "platform",
-      theme: config.themeId,
-      template: config.templateId,
-      inputUi: config.inputUi,
-      themeSync: true
-    });
   }
 
   function normalizeTemplateId(value) {
@@ -7483,7 +7250,6 @@
       foregroundResumeTimer = 0;
       lastForegroundResumeAt = Date.now();
       refreshDateIfNeeded();
-      scheduleNativeImportPull();
       syncNativeNotifications({ requestPermission: false, retry: false, reason });
       if (state.modal && !isUserScrollingActive()) renderModal();
       window.YayaLayers?.registerRuntime?.("platform", {
