@@ -17,6 +17,7 @@ $assetPaths = @(
     "app.js",
     "index.html",
     "manifest.webmanifest",
+    "motion-system.js",
     "platform-bridge.js",
     "preview.html",
     "styles.css",
