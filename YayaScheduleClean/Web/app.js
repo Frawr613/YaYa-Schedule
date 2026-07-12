@@ -33,6 +33,16 @@
   const SPECIAL_OVERVIEW_PAGES = ["active", "ended"];
   const UNASSIGNED_EXAM_TERM_ID = "__exam_unassigned";
   const TASK_REMINDER_FALLBACK_TIME = "09:00";
+  const ARCHITECTURE_DIAGNOSTICS_ENABLED = (() => {
+    try {
+      const search = String(window.location?.search || "");
+      return /(?:^|[?&])preview=/.test(search)
+        || /(?:^|[?&])diagnostics=1(?:&|$)/.test(search)
+        || localStorage.getItem("yaya-architecture-diagnostics") === "1";
+    } catch (error) {
+      return false;
+    }
+  })();
 
   const PERIOD_TIMES = {
     1: ["08:00", "08:45"],
@@ -292,9 +302,11 @@
   if (!STATE_PERSISTENCE) {
     throw new Error("YayaStatePersistence must load before app.js");
   }
+  STATE_PERSISTENCE.primeFromStorage();
 
   function registerArchitectureRuntime(stage = "runtime") {
     if (!window.YayaLayers?.registerRuntime) return;
+    if (!ARCHITECTURE_DIAGNOSTICS_ENABLED && stage !== "init-ready") return;
     const now = Date.now();
     if (stage === "render") {
       const signature = architectureRuntimeSignature(stage);
@@ -344,6 +356,7 @@
       builtAt: appCache.builtAt || 0,
       dayItemsCache: dayItemsCache.size,
       localStorage: STORAGE_KEY,
+      persistence: STATE_PERSISTENCE.debugSnapshot(),
       nativeReminderPayload: nativeReminderPayloadCount(),
       serviceWorker: "serviceWorker" in navigator
     });

@@ -22,13 +22,25 @@
     let timer = 0;
     let lastPersistedPayload = "";
     let lastQueuedPayload = "";
+    const metrics = {
+      serializeCount: 0,
+      writeCount: 0,
+      scheduledCount: 0,
+      canceledCount: 0,
+      skippedQueuedCount: 0,
+      skippedPersistedCount: 0,
+      flushCount: 0,
+      primeCount: 0
+    };
 
     function serializePayload() {
+      metrics.serializeCount += 1;
       return JSON.stringify(serializeState());
     }
 
     function write(payload) {
       storage.setItem(key, payload);
+      metrics.writeCount += 1;
       lastPersistedPayload = payload;
       lastQueuedPayload = "";
     }
@@ -36,22 +48,30 @@
     function clearTimer() {
       if (!timer) return;
       cancelSchedule(timer);
+      metrics.canceledCount += 1;
       timer = 0;
     }
 
     function persist(persistOptions = {}) {
       const payload = serializePayload();
       const immediate = persistOptions.immediate === true;
-      if (!immediate && timer && payload === lastQueuedPayload) return false;
+      if (!immediate && timer && payload === lastQueuedPayload) {
+        metrics.skippedQueuedCount += 1;
+        return false;
+      }
 
       clearTimer();
-      if (!immediate && payload === lastPersistedPayload) return false;
+      if (!immediate && payload === lastPersistedPayload) {
+        metrics.skippedPersistedCount += 1;
+        return false;
+      }
       if (immediate) {
         write(payload);
         return true;
       }
 
       lastQueuedPayload = payload;
+      metrics.scheduledCount += 1;
       timer = schedule(() => {
         timer = 0;
         write(lastQueuedPayload || payload);
@@ -62,14 +82,22 @@
     function flush() {
       if (!timer) return false;
       clearTimer();
+      metrics.flushCount += 1;
       write(lastQueuedPayload || serializePayload());
       return true;
     }
 
     function prime(payload) {
       clearTimer();
+      metrics.primeCount += 1;
       lastPersistedPayload = String(payload || "");
       lastQueuedPayload = "";
+    }
+
+    function primeFromStorage() {
+      const payload = typeof storage.getItem === "function" ? storage.getItem(key) : "";
+      prime(payload || "");
+      return Boolean(payload);
     }
 
     function debugSnapshot() {
@@ -77,11 +105,12 @@
         pending: Boolean(timer),
         delay,
         hasPersistedPayload: Boolean(lastPersistedPayload),
-        hasQueuedPayload: Boolean(lastQueuedPayload)
+        hasQueuedPayload: Boolean(lastQueuedPayload),
+        ...metrics
       });
     }
 
-    return Object.freeze({ persist, flush, prime, debugSnapshot });
+    return Object.freeze({ persist, flush, prime, primeFromStorage, debugSnapshot });
   }
 
   global.YayaStatePersistence = Object.freeze({ create });
