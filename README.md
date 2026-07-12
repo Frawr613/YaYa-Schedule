@@ -47,6 +47,17 @@
 
 - `跨平台真实编译环境.md`
 
+## Web 单一真源
+
+`YayaScheduleClean/Web` 是跨平台 Web 界面的唯一权威源。Android、预览目录或其他打包工程不应再单独修改同名资源，而应使用同步脚本复制并校验 SHA-256：
+
+```powershell
+.\scripts\Sync-WebAssets.ps1 -Destination '<Android assets 目录>'
+.\scripts\Sync-WebAssets.ps1 -Destination '<Android assets 目录>' -CheckOnly
+```
+
+多个目标可一次传入，例如 Android 的 `main/assets` 和 flavor `assets`。任一文件缺失或哈希不一致时，脚本会立即失败，避免 iOS/Android 在不同的 `app.js`、桥接或样式上继续漂移。
+
 ## Bundle
 
 - 主 App Bundle ID：`com.xuyunfan.yayaschedule.clean`

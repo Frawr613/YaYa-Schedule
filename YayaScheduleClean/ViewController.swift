@@ -3,6 +3,7 @@ import WebKit
 import WidgetKit
 import UserNotifications
 import UniformTypeIdentifiers
+import Security
 
 private final class WeakScriptMessageDelegate: NSObject, WKScriptMessageHandler {
     weak var delegate: WKScriptMessageHandler?
@@ -21,6 +22,67 @@ private struct ReminderNotificationPlan {
     let title: String
     let body: String
     let fireDate: Date
+}
+
+private struct PortalCredential: Codable {
+    let username: String
+    let password: String
+}
+
+private final class PortalCredentialStore {
+    private let service = "com.xuyunfan.yayaschedule.portal"
+    private let account = "academic-portal"
+
+    func load() -> PortalCredential? {
+        var query = baseQuery
+        query[kSecReturnData as String] = true
+        query[kSecMatchLimit as String] = kSecMatchLimitOne
+
+        var result: CFTypeRef?
+        guard SecItemCopyMatching(query as CFDictionary, &result) == errSecSuccess,
+              let data = result as? Data else {
+            return nil
+        }
+        guard let credential = try? JSONDecoder().decode(PortalCredential.self, from: data),
+              !credential.username.isEmpty,
+              !credential.password.isEmpty else {
+            delete()
+            return nil
+        }
+        return credential
+    }
+
+    @discardableResult
+    func save(username: String, password: String) -> Bool {
+        let credential = PortalCredential(username: username, password: password)
+        guard let data = try? JSONEncoder().encode(credential) else { return false }
+
+        let attributes: [String: Any] = [
+            kSecValueData as String: data,
+            kSecAttrAccessible as String: kSecAttrAccessibleWhenUnlockedThisDeviceOnly
+        ]
+        let updateStatus = SecItemUpdate(baseQuery as CFDictionary, attributes as CFDictionary)
+        if updateStatus == errSecSuccess { return true }
+        guard updateStatus == errSecItemNotFound else { return false }
+
+        var addQuery = baseQuery
+        attributes.forEach { addQuery[$0.key] = $0.value }
+        return SecItemAdd(addQuery as CFDictionary, nil) == errSecSuccess
+    }
+
+    @discardableResult
+    func delete() -> Bool {
+        let status = SecItemDelete(baseQuery as CFDictionary)
+        return status == errSecSuccess || status == errSecItemNotFound
+    }
+
+    private var baseQuery: [String: Any] {
+        [
+            kSecClass as String: kSecClassGenericPassword,
+            kSecAttrService as String: service,
+            kSecAttrAccount as String: account
+        ]
+    }
 }
 
 private struct AcademicFrameSnapshot {
@@ -51,6 +113,15 @@ private final class ReminderNotificationIdCollector: @unchecked Sendable {
 }
 
 final class ViewController: UIViewController, WKNavigationDelegate, WKUIDelegate, WKScriptMessageHandler, UNUserNotificationCenterDelegate, UIScrollViewDelegate, WKDownloadDelegate, UIDocumentPickerDelegate {
+    private static let academicBridgeMessageTypes: Set<String> = [
+        "academicFrameSnapshot",
+        "requestAcademicFrameImport",
+        "captureAcademicPage",
+        "confirmAcademicTerm",
+        "portalImportStatus",
+        "queueAcademicAutoImport",
+        "returnHome"
+    ]
     private let appGroupIdentifier = "group.com.xuyunfan.yayaschedule"
     private let widgetPayloadKey = "homeWidgetPayload"
     private let widgetPayloadSignatureKey = "homeWidgetPayloadSignature"
@@ -63,6 +134,7 @@ final class ViewController: UIViewController, WKNavigationDelegate, WKUIDelegate
     private let legacyDdlNotificationPayloadKey = "ddlNotificationPayload"
     private let accountUsernameKey = "portalUsername"
     private let accountPasswordKey = "portalPassword"
+    private let portalCredentialStore = PortalCredentialStore()
     private let portalURL = URL(string: "https://one.bnu.edu.cn/")!
     private let portalOpenCooldown: TimeInterval = 6
     private let externalOpenCooldown: TimeInterval = 1.2
@@ -105,7 +177,6 @@ final class ViewController: UIViewController, WKNavigationDelegate, WKUIDelegate
     private var webView: WKWebView!
     private var pendingImportJsonQueue: [String] = []
     private var pendingFileImportJsonQueue: [String] = []
-    private var portalSessionActive = false
     private var lastPortalOpenAt: TimeInterval = 0
     private var lastExternalOpenURL = ""
     private var lastExternalOpenAt: TimeInterval = 0
@@ -194,6 +265,7 @@ final class ViewController: UIViewController, WKNavigationDelegate, WKUIDelegate
 
     override func viewDidLoad() {
         super.viewDidLoad()
+        migrateLegacyPortalCredentialsIfNeeded()
         UNUserNotificationCenter.current().delegate = self
         NotificationCenter.default.addObserver(
             self,
@@ -226,7 +298,7 @@ final class ViewController: UIViewController, WKNavigationDelegate, WKUIDelegate
     }
 
     private func applyWebInteractionMode(for url: URL?, resetZoom: Bool = false) {
-        let academic = !isLocalAppURL(url) && (portalSessionActive || isTrustedAcademicURL(url))
+        let academic = !isLocalAppURL(url) && isTrustedAcademicURL(url)
         applyWebInteractionMode(academic: academic, resetZoom: resetZoom)
     }
 
@@ -370,11 +442,11 @@ final class ViewController: UIViewController, WKNavigationDelegate, WKUIDelegate
         if webView === academicWorkerWebView {
             if #available(iOS 14.5, *),
                navigationAction.shouldPerformDownload,
-               (isTrustedAcademicURL(url) || portalSessionActive) {
+               isTrustedAcademicURL(url) {
                 decisionHandler(.download)
                 return
             }
-            if isLocalAppURL(url) || isTrustedAcademicURL(url) || portalSessionActive {
+            if isLocalAppURL(url) || isTrustedAcademicURL(url) {
                 decisionHandler(.allow)
             } else {
                 decisionHandler(.cancel)
@@ -383,11 +455,11 @@ final class ViewController: UIViewController, WKNavigationDelegate, WKUIDelegate
         }
         if #available(iOS 14.5, *),
            navigationAction.shouldPerformDownload,
-           (isTrustedAcademicURL(url) || portalSessionActive) {
+           isTrustedAcademicURL(url) {
             decisionHandler(.download)
             return
         }
-        if isLocalAppURL(url) || isTrustedAcademicURL(url) || portalSessionActive {
+        if isLocalAppURL(url) || isTrustedAcademicURL(url) {
             applyWebInteractionMode(for: url, resetZoom: isLocalAppURL(url))
             decisionHandler(.allow)
             return
@@ -421,7 +493,7 @@ final class ViewController: UIViewController, WKNavigationDelegate, WKUIDelegate
         guard navigationAction.targetFrame == nil, let url = navigationAction.request.url else {
             return nil
         }
-        if isLocalAppURL(url) || isTrustedAcademicURL(url) || portalSessionActive {
+        if isLocalAppURL(url) || isTrustedAcademicURL(url) {
             webView.load(navigationAction.request)
         } else if ["http", "https"].contains(url.scheme?.lowercased() ?? "") {
             openExternalURL(url)
@@ -463,7 +535,7 @@ final class ViewController: UIViewController, WKNavigationDelegate, WKUIDelegate
             webView.reload()
             return
         }
-        if portalSessionActive || isTrustedAcademicURL(webView.url) {
+        if isTrustedAcademicURL(webView.url) {
             setPortalActionStatus("网页已恢复，请继续操作")
             webView.reload()
         } else {
@@ -478,7 +550,7 @@ final class ViewController: UIViewController, WKNavigationDelegate, WKUIDelegate
             setPortalActionStatus("后台教务网页加载失败，请切换为网页手动接管")
             return
         }
-        guard portalSessionActive || isTrustedAcademicURL(failingWebView.url) else { return }
+        guard isTrustedAcademicURL(failingWebView.url) else { return }
         setPortalActionStatus("网页加载失败，请检查网络后重试")
     }
 
@@ -588,7 +660,7 @@ final class ViewController: UIViewController, WKNavigationDelegate, WKUIDelegate
 
     private func shouldDownloadAcademicResponse(_ navigationResponse: WKNavigationResponse) -> Bool {
         guard let url = navigationResponse.response.url,
-              isTrustedAcademicURL(url) || portalSessionActive else {
+              isTrustedAcademicURL(url) else {
             return false
         }
         if !navigationResponse.canShowMIMEType {
@@ -682,10 +754,41 @@ final class ViewController: UIViewController, WKNavigationDelegate, WKUIDelegate
         webView.loadFileURL(url, allowingReadAccessTo: webRoot)
     }
 
+    private func isAllowedBridgeMessage(_ message: WKScriptMessage, type: String) -> Bool {
+        guard let sourceWebView = message.webView,
+              sourceWebView === webView || sourceWebView === academicWorkerWebView else {
+            return false
+        }
+
+        let frameInfo = message.frameInfo
+        let requestURL = frameInfo.request.url
+        let origin = frameInfo.securityOrigin
+        let originScheme = origin.`protocol`.lowercased()
+        let isLocalFileOrigin = (originScheme == "file" || originScheme.isEmpty) && origin.host.isEmpty
+
+        if sourceWebView === webView,
+           frameInfo.isMainFrame,
+           isLocalAppURL(requestURL),
+           isLocalFileOrigin {
+            return true
+        }
+
+        guard Self.academicBridgeMessageTypes.contains(type),
+              isTrustedAcademicURL(requestURL),
+              isTrustedAcademicSecurityOrigin(origin) else {
+            return false
+        }
+        if type != "academicFrameSnapshot", !frameInfo.isMainFrame {
+            return false
+        }
+        return true
+    }
+
     func userContentController(_ userContentController: WKUserContentController, didReceive message: WKScriptMessage) {
         guard message.name == "yayaBridge",
               let body = message.body as? [String: Any],
-              let type = body["type"] as? String else {
+              let type = body["type"] as? String,
+              isAllowedBridgeMessage(message, type: type) else {
             return
         }
 
@@ -713,7 +816,6 @@ final class ViewController: UIViewController, WKNavigationDelegate, WKUIDelegate
         case "openFileImport":
             openNativeFileImport()
         case "returnHome":
-            portalSessionActive = false
             loadLocalApp()
         case "queueAcademicAutoImport":
             queueAcademicAutoImport(body)
@@ -755,7 +857,6 @@ final class ViewController: UIViewController, WKNavigationDelegate, WKUIDelegate
     ) {
         center.removeDeliveredNotifications(withIdentifiers: [response.notification.request.identifier])
         DispatchQueue.main.async { [weak self] in
-            self?.portalSessionActive = false
             self?.loadLocalApp()
         }
         completionHandler()
@@ -765,7 +866,6 @@ final class ViewController: UIViewController, WKNavigationDelegate, WKUIDelegate
         let now = Date().timeIntervalSince1970
         guard now - lastPortalOpenAt >= portalOpenCooldown else { return }
         lastPortalOpenAt = now
-        portalSessionActive = true
         pendingAcademicAutoImportKind = ""
         pendingAcademicTermLabel = ""
         pendingAcademicTermStart = ""
@@ -943,10 +1043,37 @@ final class ViewController: UIViewController, WKNavigationDelegate, WKUIDelegate
         guard !normalizedUsername.isEmpty, !password.isEmpty else {
             return false
         }
+        let saved = portalCredentialStore.save(username: normalizedUsername, password: password)
+        if saved {
+            removeLegacyPortalCredentials()
+        }
+        return saved
+    }
+
+    private func migrateLegacyPortalCredentialsIfNeeded() {
         let defaults = UserDefaults.standard
-        defaults.set(normalizedUsername, forKey: accountUsernameKey)
-        defaults.set(password, forKey: accountPasswordKey)
-        return true
+        let legacyUsername = (defaults.string(forKey: accountUsernameKey) ?? "")
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+        let legacyPassword = defaults.string(forKey: accountPasswordKey) ?? ""
+        guard !legacyUsername.isEmpty || !legacyPassword.isEmpty else { return }
+
+        if portalCredentialStore.load() != nil {
+            removeLegacyPortalCredentials()
+            return
+        }
+        guard !legacyUsername.isEmpty, !legacyPassword.isEmpty else {
+            removeLegacyPortalCredentials()
+            return
+        }
+        if portalCredentialStore.save(username: legacyUsername, password: legacyPassword) {
+            removeLegacyPortalCredentials()
+        }
+    }
+
+    private func removeLegacyPortalCredentials() {
+        let defaults = UserDefaults.standard
+        defaults.removeObject(forKey: accountUsernameKey)
+        defaults.removeObject(forKey: accountPasswordKey)
     }
 
     private func injectAcademicZoomPolicy() {
@@ -1834,9 +1961,9 @@ final class ViewController: UIViewController, WKNavigationDelegate, WKUIDelegate
     }
 
     private func injectPortalAccountHelper(into targetWebView: WKWebView? = nil) {
-        let username = UserDefaults.standard.string(forKey: accountUsernameKey) ?? ""
-        let password = UserDefaults.standard.string(forKey: accountPasswordKey) ?? ""
-        guard !username.isEmpty, !password.isEmpty else { return }
+        guard let credential = portalCredentialStore.load() else { return }
+        let username = credential.username
+        let password = credential.password
         let script = """
         (function() {
           if (window.__yayaPortalAssistVersion === 'manual-prefill-v4') return;
@@ -3132,9 +3259,20 @@ final class ViewController: UIViewController, WKNavigationDelegate, WKUIDelegate
 
     private func isTrustedAcademicURL(_ url: URL?) -> Bool {
         guard let url, ["http", "https"].contains(url.scheme?.lowercased() ?? "") else { return false }
-        let host = (url.host ?? "").lowercased()
-        if host == "bnu.edu.cn" || host.hasSuffix(".bnu.edu.cn") { return true }
-        return host.contains("bnu") || host.contains("jw") || host.contains("jwc") || host.contains("xk") || host.contains("zf")
+        return isTrustedAcademicHost(url.host)
+    }
+
+    private func isTrustedAcademicSecurityOrigin(_ origin: WKSecurityOrigin) -> Bool {
+        guard ["http", "https"].contains(origin.`protocol`.lowercased()) else { return false }
+        return isTrustedAcademicHost(origin.host)
+    }
+
+    private func isTrustedAcademicHost(_ rawHost: String?) -> Bool {
+        var host = (rawHost ?? "").lowercased()
+        while host.hasSuffix(".") {
+            host.removeLast()
+        }
+        return host == "bnu.edu.cn" || host.hasSuffix(".bnu.edu.cn")
     }
 
     private func hasNotificationAuthorization(_ completion: @escaping (Bool) -> Void) {
@@ -3835,6 +3973,11 @@ final class ViewController: UIViewController, WKNavigationDelegate, WKUIDelegate
         let fallback = #"{"native":true,"platform":"ios","notifications":"unknown","sound":"unknown","exactAlarms":"not-required","backgroundRun":"ios-managed","scheduledCount":0,"lastSyncAt":0,"canNotify":false,"canSound":false,"canExact":true,"canBackground":true,"needsAction":true}"#
         let source = """
         (function() {
+          try {
+            if (location.protocol !== "file:" || !/index\\.html$/i.test(location.pathname || "")) return;
+          } catch (error) {
+            return;
+          }
           if (window.YayaNative && window.YayaNative.__iosBridgeReady) return;
           window.__yayaPendingImport = window.__yayaPendingImport || "";
           window.__yayaPendingFileImport = window.__yayaPendingFileImport || null;
