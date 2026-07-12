@@ -1,9 +1,6 @@
 (function (global) {
   "use strict";
 
-  const PORTAL_OPEN_COOLDOWN_MS = 1400;
-  let lastPortalBridgeOpenAt = 0;
-
   function nativeCall(name, args = [], fallback) {
     const native = global.YayaNative;
     if (!native || typeof native[name] !== "function") {
@@ -36,7 +33,7 @@
     needsAction: false
   });
 
-  const capabilities = ["savePortalAccount", "setLauncherIcon", "configurePortalUi", "openAcademicPortal", "openFileImport", "takeImportedPage", "showToast", "getReminderPermissionStatus", "requestReminderPermissions", "requestNotificationPermission", "requestBackgroundRunPermission", "scheduleReminderNotifications", "scheduleDdlNotifications"];
+  const capabilities = ["setLauncherIcon", "openAcademicPortal", "openFileImport", "ackNativeFileImport", "nackNativeFileImport", "showToast", "getReminderPermissionStatus", "requestReminderPermissions", "requestNotificationPermission", "requestBackgroundRunPermission", "scheduleReminderNotifications", "scheduleDdlNotifications"];
 
   const platformApi = {
     layer: "platform",
@@ -44,35 +41,25 @@
     isNative() {
       return Boolean(global.YayaNative);
     },
-    savePortalAccount(username, password) {
-      return Boolean(nativeCall("savePortalAccount", [username, password], false));
-    },
     setLauncherIcon(iconId) {
       if (!hasNativeMethod("setLauncherIcon")) return false;
       nativeCall("setLauncherIcon", [iconId], false);
       return true;
     },
-    configurePortalUi(config) {
-      if (!hasNativeMethod("configurePortalUi")) return false;
-      const payload = typeof config === "string" ? config : JSON.stringify(config || {});
-      nativeCall("configurePortalUi", [payload], false);
-      return true;
-    },
     openAcademicPortal() {
       if (!hasNativeMethod("openAcademicPortal")) return false;
-      const now = Date.now();
-      if (now - lastPortalBridgeOpenAt < PORTAL_OPEN_COOLDOWN_MS) return true;
-      lastPortalBridgeOpenAt = now;
-      nativeCall("openAcademicPortal", [], false);
-      return true;
+      return Boolean(nativeCall("openAcademicPortal", [], false));
     },
     openFileImport() {
       if (!hasNativeMethod("openFileImport")) return false;
       nativeCall("openFileImport", [], false);
       return true;
     },
-    takeImportedPage() {
-      return nativeCall("takeImportedPage", [], "");
+    ackNativeFileImport() {
+      return Boolean(nativeCall("ackNativeFileImport", [], false));
+    },
+    nackNativeFileImport() {
+      return Boolean(nativeCall("nackNativeFileImport", [], false));
     },
     showToast(message) {
       if (!hasNativeMethod("showToast")) return false;
@@ -118,6 +105,6 @@
   global.YayaLayers?.registerRuntime?.("platform", {
     native: Boolean(global.YayaNative),
     capabilities: global.YayaPlatform.capabilities,
-    portalCooldown: PORTAL_OPEN_COOLDOWN_MS
+    portalDispatch: "system-browser-result"
   });
 })(window);

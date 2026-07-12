@@ -68,6 +68,167 @@
   font-family: var(--ui-font-family);
 }
 
+/* Motion system: restrained feedback that never owns scrolling or touch routing. */
+:root {
+  --yaya-motion-ease: cubic-bezier(0.22, 0.76, 0.24, 1);
+  --yaya-motion-spring: cubic-bezier(0.2, 0.9, 0.25, 1.18);
+}
+
+.yaya-motion-enter {
+  animation: yayaStaggerEnter 320ms var(--yaya-motion-ease) var(--yaya-stagger-delay, 0ms) both;
+  will-change: transform, opacity;
+}
+
+@keyframes yayaStaggerEnter {
+  from {
+    opacity: 0;
+    transform: translate3d(0, 10px, 0) scale(0.99);
+  }
+
+  to {
+    opacity: 1;
+    transform: translate3d(0, 0, 0) scale(1);
+  }
+}
+
+:where(
+  button.primary,
+  button.prompt-confirm,
+  button.setting-action,
+  button.icon-button,
+  button.icon-text,
+  button.nav-button,
+  button.modal-page-chip,
+  button.ddl-view-tab
+) {
+  position: relative;
+  isolation: isolate;
+  overflow: hidden;
+}
+
+:where(
+  button.primary,
+  button.prompt-confirm,
+  button.setting-action,
+  button.icon-button,
+  button.icon-text,
+  button.nav-button,
+  button.modal-page-chip,
+  button.ddl-view-tab
+)::before {
+  content: "";
+  position: absolute;
+  left: var(--yaya-ripple-x, 50%);
+  top: var(--yaya-ripple-y, 50%);
+  z-index: 0;
+  width: 14px;
+  height: 14px;
+  border-radius: 999px;
+  pointer-events: none;
+  background: color-mix(in srgb, currentColor 22%, transparent);
+  opacity: 0;
+  transform: translate3d(-50%, -50%, 0) scale(0.2);
+}
+
+:where(
+  button.primary,
+  button.prompt-confirm,
+  button.setting-action,
+  button.icon-button,
+  button.icon-text,
+  button.nav-button,
+  button.modal-page-chip,
+  button.ddl-view-tab
+).yaya-motion-ripple::before {
+  animation: yayaPointerRipple 460ms var(--yaya-motion-ease) both;
+}
+
+@keyframes yayaPointerRipple {
+  0% {
+    opacity: 0.34;
+    transform: translate3d(-50%, -50%, 0) scale(0.2);
+  }
+
+  72% {
+    opacity: 0.12;
+  }
+
+  100% {
+    opacity: 0;
+    transform: translate3d(-50%, -50%, 0) scale(24);
+  }
+}
+
+.yaya-motion-state {
+  animation: yayaStateMorph 220ms var(--yaya-motion-spring) both;
+  will-change: transform, opacity;
+}
+
+@keyframes yayaStateMorph {
+  0% {
+    opacity: 0.86;
+    transform: scale(0.98);
+  }
+
+  64% {
+    opacity: 1;
+    transform: scale(1.012);
+  }
+
+  100% {
+    opacity: 1;
+    transform: scale(1);
+  }
+}
+
+.yaya-motion-tabs {
+  position: relative;
+  isolation: isolate;
+}
+
+.yaya-motion-tabs::after {
+  content: "";
+  position: absolute;
+  left: 0;
+  bottom: 2px;
+  z-index: 0;
+  width: var(--yaya-tab-width, 0px);
+  height: 3px;
+  border-radius: 999px;
+  pointer-events: none;
+  background: color-mix(in srgb, var(--tpl-brand, var(--accent)) 78%, white);
+  box-shadow: 0 3px 10px color-mix(in srgb, var(--tpl-brand, var(--accent)) 20%, transparent);
+  opacity: 0.8;
+  transform: translate3d(var(--yaya-tab-x, 0px), 0, 0);
+  transition: transform 280ms var(--yaya-motion-spring), opacity 180ms var(--yaya-motion-ease);
+}
+
+.yaya-motion-tabs > * {
+  position: relative;
+  z-index: 1;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .yaya-motion-enter,
+  .yaya-motion-state,
+  :where(
+    button.primary,
+    button.prompt-confirm,
+    button.setting-action,
+    button.icon-button,
+    button.icon-text,
+    button.nav-button,
+    button.modal-page-chip,
+    button.ddl-view-tab
+  ).yaya-motion-ripple::before {
+    animation: none !important;
+  }
+
+  .yaya-motion-tabs::after {
+    transition: none !important;
+  }
+}
+
 * {
   box-sizing: border-box;
   -webkit-touch-callout: none;
@@ -2503,10 +2664,6 @@ body[data-template="compact"] .dashboard-panel {
   line-height: 1.18;
 }
 
-.modal-root[data-modal-kind="settings"] .setting-grid button[data-action="open-account"] {
-  --setting-color: var(--tpl-brand, var(--accent));
-}
-
 .modal-root[data-modal-kind="settings"] .setting-grid button[data-action="open-portal"] {
   --setting-color: var(--module-course-color, var(--tpl-brand, var(--accent)));
 }
@@ -2982,6 +3139,57 @@ body[data-template="compact"] .dashboard-panel {
 .academic-import-panel[data-import-kind="exam"] [data-course-import-note],
 .academic-import-panel[data-import-kind="course"] [data-exam-import-note] {
   display: none;
+}
+
+.academic-import-steps {
+  display: grid;
+  gap: 9px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.academic-import-steps li {
+  display: grid;
+  grid-template-columns: 30px minmax(0, 1fr);
+  align-items: center;
+  gap: 10px;
+  min-width: 0;
+  padding: 9px 10px;
+  border: 1px solid color-mix(in srgb, var(--input-ui-accent, var(--accent)) 13%, var(--input-ui-border, var(--glass-border)));
+  border-radius: var(--input-ui-radius, var(--glass-control-radius, var(--radius)));
+  background: color-mix(in srgb, var(--input-ui-bg, var(--glass-control-bg)) 72%, transparent);
+}
+
+.academic-import-steps li > b {
+  display: grid;
+  place-items: center;
+  width: 30px;
+  height: 30px;
+  border-radius: 999px;
+  color: var(--tpl-action-text, #fff);
+  background: var(--tpl-primary-action, linear-gradient(135deg, var(--accent), var(--accent-warm)));
+  font-size: 13px;
+  font-weight: 950;
+}
+
+.academic-import-steps li > span {
+  display: grid;
+  gap: 2px;
+  min-width: 0;
+}
+
+.academic-import-steps strong {
+  color: var(--input-ui-text, var(--ink));
+  font-size: 13px;
+  font-weight: 900;
+}
+
+.academic-import-steps small {
+  color: var(--input-ui-muted, var(--muted));
+  font-size: 11px;
+  font-weight: 720;
+  line-height: 1.4;
 }
 
 .term-start-field {
@@ -4432,7 +4640,7 @@ body[data-theme] :where(.muted, small, .micro, .classic-day-title span, .ddl-min
   letter-spacing: 0 !important;
 }
 
-body[data-theme] :where(button, .panel-action, .collapse-button, .return-button, .today-button, .import-button, .file-import-button, .portal-import-button, .account-button, .theme-import-button, .guide-import-button, .add-recurring-button, .ddl-action-button, .schedule-action-button, .note-action-button, .form-submit, .ddl-save, .ddl-cancel) {
+body[data-theme] :where(button, .panel-action, .collapse-button, .return-button, .today-button, .import-button, .file-import-button, .portal-import-button, .theme-import-button, .guide-import-button, .add-recurring-button, .ddl-action-button, .schedule-action-button, .note-action-button, .form-submit, .ddl-save, .ddl-cancel) {
   font-weight: var(--ui-action-weight) !important;
   line-height: 1.18 !important;
   letter-spacing: 0 !important;
